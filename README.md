@@ -1,20 +1,33 @@
 # Backyard Golf — putting competition for Home Assistant
 
-A Home Assistant add-on for a backyard putting green with four holes. It runs
+A Home Assistant add-on for a backyard putting green with four cups, each
+marked by a flag: red, white, yellow and blue. It runs
 on the Raspberry Pi 5 next to Home Assistant and serves a web page that guests
 open on their phones to join the game.
 
 - **Join from a phone.** Guests scan a QR code, type their name and they're in.
-- **Courses from four holes.** The starting hole and the order define the
-  course: clockwise or counter-clockwise from any hole, criss-cross, or your
-  own order (for example `3,1,4,2`). Play one or more laps.
-- **Turns are announced.** "Anna, you're up on hole 3." through any Home
-  Assistant text-to-speech engine and speaker.
-- **The hole lights up.** Pick one light or switch per hole from a dropdown.
-  The hole being played turns on and the others turn off. All lights flash
+- **Holes and rounds.** A hole is played from one flag to another, e.g.
+  White → Yellow (6.1 m). With four flags there are 12 holes (White → Red and
+  Red → White are different holes with the same distance). A round is four
+  holes that
+  chain through every flag in some order, e.g. Red → White → Yellow → Blue →
+  Red. That gives 4! = 24 rounds.
+- **Knockout tournament.** After sign-up a raffle draws the bracket. Each
+  match is one round of match play (fewer putts wins the hole, most holes wins
+  the match, sudden death on a tie). Losers are out and the last two meet in
+  the final. Early rounds use the shortest rounds and the final the longest.
+- **Both players enter their own putts.** Both players in a match putt the
+  same hole. When they're done, each taps their number of putts on their own
+  phone at the same time, and the hole is scored once both are in. Either
+  player can tap **Concede hole** instead.
+- **Turns are announced.** "Anna, from White to Yellow, 6.1 meters." through
+  any Home Assistant text-to-speech engine and speaker.
+- **The target flag lights up.** Pick one light or switch per flag from a
+  dropdown. The flag being played to turns on and the others turn off. All lights flash
   when the game ends.
-- **Live leaderboard** on every phone, a scorecard, a TV mode for a big screen
-  and all-time stats (wins, average putts, best round, aces).
+- **Match-play leaderboard** on every phone: Ryder Cup style match status,
+  the bracket, standings (matches and holes won–halved–lost), a TV mode for a
+  big screen and all-time stats (titles, finals, matches, holes, aces).
 - **Sensors and an image in Home Assistant** for dashboards and automations.
 
 ## Install
@@ -48,33 +61,64 @@ provides add-ons.
    Assistant sidebar panel never asks for it.
 2. **Start** the add-on and turn on **Show in sidebar**.
 3. Open **Backyard Golf** from the sidebar → **Host** tab and set up:
-   - **Holes and lights:** a name, the par and the light or switch for each of
-     the four holes. Use **Test** to check that the right lamp turns on.
+   - **Flags and lights:** a color, name, par and the light or switch for
+     each of the four flags. Use **Test** to check that the right lamp turns on.
    - **Announcements:** the speaker (media player) and the text-to-speech
      engine, e.g. `tts.google_translate_en_com` or Home Assistant Cloud. Use
      **Test speaker**.
-   - **Courses:** edit, add or remove courses.
+   - **Distances** between the flags (defaults are your measured ones) and
+     whether to show meters, feet or both.
+   - **Rounds:** the 24 built-in rounds, or your own holes written as
+     `R-W, W-Y, Y-B, B-R`.
 4. **Save settings.**
 
 Guests open `http://<pi-address>:8099/` on the same Wi-Fi. The QR code on the
 Play and Leaderboard tabs links there. If the detected address is wrong, set
 **Guest link** in Host → General.
 
-## Playing
+## Playing a tournament
 
 1. Guests join on the **Play** tab. The host can also add players who have no
    phone.
-2. In **Host**, pick the course, the number of laps and the turn order (same
-   order every hole, rotate who starts, or best score on the last hole goes
-   first), then **Start game**.
-3. The current hole's light turns on and the player is announced. Their phone
-   shows "It's your turn!" with big buttons for the number of putts. Anyone
-   else can tap **Enter score for …** to enter it for them.
-4. After everyone has putted, the game moves on to the next hole of the
-   course. **Undo**, **Skip for now** and **Repeat announcement** are there for
-   when things go sideways.
-5. At the end the winner is announced, the lights flash and the result is
-   added to the all-time **Stats**.
+2. In **Host**, press **Draw and start**. The raffle shuffles everyone into a
+   bracket.
+3. Matches are played one at a time. Each match is announced ("Next match,
+   semi-final: Anna versus Ben"). Each hole's target flag lights up and the
+   first putter is announced with the hole and its distance.
+4. **Entering putts.** Both players putt the hole. Then each one taps their
+   number of putts on their own phone; the other player's count stays hidden
+   until both are in, and a count can be changed until then. Anyone else can
+   open **Enter putts for …** on their phone, and the host sees both panels.
+   **Concede hole** gives the hole to the opponent right away. After each hole
+   the result and match status are announced ("Cat wins the hole. Cat 2 up,
+   dormie.").
+5. **Match play**: the fewer putts wins the hole and the most holes wins the
+   match. A match ends early once it's decided (e.g. "3&1"). If it's all
+   square after four holes, it goes to sudden death on the next hole.
+   The match is shown Ryder Cup style: the first putter plays in blue, the
+   other in red, the status sits between them in the leader's color (`2 UP`,
+   `AS` for all square, `DORMIE` when a player leads by as many holes as are
+   left), and a strip shows the status after every hole.
+6. The winner moves on and the loser is out. The final decides the champion,
+   who gets announced while all the lights flash.
+
+**How hard is each round?** Every round leaves out two opposite holes, so with
+your distances there are three lengths: 12.8 m (no White–Yellow or Blue–Red
+holes), 13.4 m and 16.4 m (includes the 6.1 m White–Yellow and the 4.2 m
+White–Blue holes). With **Longer putts each round** (the default), the first
+round uses the 12.8 m rounds and the final uses the 16.4 m ones, with the
+rounds in between spread over the three lengths. Which of the rounds of that
+length gets used is drawn at random.
+
+**Not a power of two?** The bracket grows to the next power of two and the
+raffle hands out byes. With 5 players the bracket has 8 slots: one
+quarter-final is played and three players get a bye into the semi-finals.
+That's 4 matches in all (always one less than the number of players). With 6
+players there are two byes, with 7 there's one.
+
+**Undo** takes back the last entry or concession, even across the end of a
+match.
+**Repeat** says the announcement again.
 
 Open `http://<pi-address>:8099/#tv` on a TV or tablet for a big-screen view
 with the QR code, the current player and the scorecard.
@@ -86,16 +130,20 @@ reappear within a minute after Home Assistant restarts):
 
 | Entity | State | Useful attributes |
 | --- | --- | --- |
-| `sensor.backyard_golf_status` | `lobby`, `playing`, `finished` | `players`, `join_url` |
-| `sensor.backyard_golf_current_player` | player name or `none` | `next_player` |
-| `sensor.backyard_golf_current_hole` | hole number (0 when idle) | `hole_name`, `par`, `step`, `steps` |
-| `sensor.backyard_golf_course` | course name | `holes`, `laps`, `sequence` |
-| `sensor.backyard_golf_leader` | leader's name | `leaderboard` (full table) |
+| `sensor.backyard_golf_status` | `lobby`, `playing`, `finished` | `mode`, `players`, `join_url` |
+| `sensor.backyard_golf_current_player` | e.g. `Cat and Ann`, or `none` | `entered` (who has entered putts for this hole) |
+| `sensor.backyard_golf_current_flag` | target flag number (0 when idle) | `flag_name`, `flag_color`, `from_flag`, `from_name`, `from_color`, `distance_m`, `par` |
+| `sensor.backyard_golf_current_hole` | e.g. `White → Yellow` | `number`, `of`, `distance_m`, `from_color`, `to_color` |
+| `sensor.backyard_golf_match` | e.g. `Anna vs Ben` | `round`, `score` (`2 up`), `leader` |
+| `sensor.backyard_golf_tournament` | `playing`, `finished` or `none` | `round`, `champion`, `runner_up`, `remaining` |
+| `sensor.backyard_golf_course` | round name | `holes`, `laps`, `sequence` |
+| `sensor.backyard_golf_leader` | champion, or who leads the current match | `standings` (status, matches and holes W–H–L per player) |
 | `sensor.backyard_golf_leaderboard` | last update time | `entity_picture` (the image) |
 
 ### Leaderboard image
 
-The leaderboard is rendered as a PNG every time a score changes:
+The leaderboard, or the bracket during a tournament, is rendered as a PNG
+every time a score changes:
 
 - at `/local/backyard_golf/leaderboard.png` in Home Assistant (the add-on
   writes it to `/config/www/backyard_golf/`). If your `www` folder did not
@@ -156,7 +204,8 @@ repository.yaml            add-on repository metadata
 backyard_golf/
   config.yaml              add-on manifest (ports, ingress, permissions)
   Dockerfile, run.sh       container image
-  app/game.py              game rules: players, courses, turns, scoring
+  app/game.py              a match: holes, putt entry, concessions, match-play status
+  app/tournament.py        raffle draw, knockout bracket, byes
   app/storage.py           settings, saved game, all-time stats (/data)
   app/ha.py                Home Assistant REST client
   app/render.py            leaderboard PNG

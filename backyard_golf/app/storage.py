@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import random
 import logging
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -14,29 +15,54 @@ _LOG = logging.getLogger(__name__)
 HOLE_COUNT = 4
 
 
+FLAG_COLORS = ("red", "white", "yellow", "blue")
+RANDOM_COURSE = "random"
+PROGRESSIVE = "progressive"  # tournament: short holes early, long holes in the final
+
+
+def chain_legs(order: list[int]) -> list[list[int]]:
+    """Flag order 1,2,3,4 -> holes 1>2, 2>3, 3>4, 4>1 (start at a flag, putt to the next).
+
+    Internally a hole is called a "leg" ([start flag, target flag]) so it isn't
+    confused with the four physical flags/cups, which the settings call holes.
+    """
+    return [[order[i], order[(i + 1) % len(order)]] for i in range(len(order))]
+
+
 def default_courses() -> list[dict[str, Any]]:
-    """Eight courses: start at each hole, go clockwise or counter-clockwise."""
+    """Every ordering of the four flags: 4! = 24 rounds of four holes each."""
+    names = {n: FLAG_COLORS[n - 1].capitalize() for n in range(1, HOLE_COUNT + 1)}
     courses = []
-    base = list(range(1, HOLE_COUNT + 1))
-    for start in base:
-        cw = base[start - 1:] + base[:start - 1]
-        ccw = [cw[0]] + list(reversed(cw[1:]))
-        courses.append({"id": f"cw{start}", "name": f"Clockwise from {start}", "holes": cw})
-        courses.append({"id": f"ccw{start}", "name": f"Counter-clockwise from {start}",
-                        "holes": ccw})
-    courses.append({"id": "cross", "name": "Criss-cross", "holes": [1, 3, 2, 4]})
+    for order in itertools.permutations(range(1, HOLE_COUNT + 1)):
+        courses.append({
+            "id": "o" + "".join(map(str, order)),
+            "name": " → ".join(names[n] for n in order),
+            "legs": chain_legs(list(order)),
+        })
     return courses
+
+
+# Distances between flags in meters (same both ways), measured on the green.
+DEFAULT_DISTANCES = {
+    "red-white": 2.6, "blue-white": 4.2, "white-yellow": 6.1,
+    "blue-yellow": 2.3, "red-yellow": 3.7, "blue-red": 2.4,
+}
+
+
+def pair_key(c1: str, c2: str) -> str:
+    return "-".join(sorted((c1, c2)))
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "holes": [
-        {"number": n, "name": f"Hole {n}", "par": 2, "light": ""}
+        {"number": n, "name": FLAG_COLORS[n - 1].capitalize(), "color": FLAG_COLORS[n - 1],
+         "par": 2, "light": ""}
         for n in range(1, HOLE_COUNT + 1)
     ],
     "courses": default_courses(),
-    "default_course": "cw1",
-    "default_laps": 2,
-    "default_order": "fixed",
+    "default_course": PROGRESSIVE,
+    "match_laps": 1,
+    "final_laps": 1,
     "max_strokes": 6,
     "lights_enabled": True,
     "lights_off_when_idle": True,
@@ -45,9 +71,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "media_player": "",
     "tts_entity": "",
     "tts_language": "",
-    "announce_template": "{player}, you're up on {hole_name}.",
-    "next_hole_template": "On to {hole_name}, par {par}.",
-    "finish_template": "Game over! {winner} {wins} with {strokes} putts, {to_par_text}.",
+    "announce_template": "{player}, from {from} to {to}, {distance}.",
+    "next_hole_template": "",
+    "leg_template": "{hole_result}. {status}.",
+    "match_template": "Next match, {round}: {a} versus {b}.",
+    "match_result_template": "{winner} wins the {round} against {loser}, {result}.",
+    "champion_template": "{champion} is the champion! Congratulations!",
+    "distances": dict(DEFAULT_DISTANCES),
+    "units": "both",  # metric, imperial or both
     "public_url": "",
 }
 
@@ -58,6 +89,8 @@ class Store:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.settings = self._merge_defaults(self._read("settings.json", {}))
         self.stats: dict[str, Any] = self._read("stats.json", {"games": []})
+        self.stats.setdefault("games", [])
+        self.stats.setdefault("tournaments", [])
 
     # ------------------------------------------------------------------ files
     def _read(self, name: str, default: Any) -> Any:
@@ -93,10 +126,24 @@ class Store:
         merged = self._merge_defaults({**self.settings, **new})
         merged["courses"] = validate_courses(merged["courses"])
         merged["max_strokes"] = max(1, min(12, int(merged["max_strokes"])))
-        merged["default_laps"] = max(1, min(9, int(merged["default_laps"])))
+        for k in ("match_laps", "final_laps"):
+            merged[k] = max(1, min(9, int(merged[k])))
+        dist = {}
+        for k, v in (merged.get("distances") or {}).items():
+            parts = str(k).split("-")
+            if len(parts) == 2 and all(p in FLAG_COLORS for p in parts) and parts[0] != parts[1]:
+                try:
+                    dist[pair_key(*parts)] = round(max(0.0, float(v)), 2)
+                except (TypeError, ValueError):
+                    pass
+        merged["distances"] = {**DEFAULT_DISTANCES, **dist}
+        if merged["units"] not in ("metric", "imperial", "both"):
+            merged["units"] = "both"
         for h in merged["holes"]:
             h["par"] = max(1, min(9, int(h.get("par") or 2)))
-            h["name"] = str(h.get("name") or f"Hole {h['number']}")[:30]
+            h["name"] = str(h.get("name") or FLAG_COLORS[h["number"] - 1].capitalize())[:30]
+            if h.get("color") not in FLAG_COLORS:
+                h["color"] = FLAG_COLORS[h["number"] - 1]
             h["light"] = str(h.get("light") or "")
         self.settings = merged
         self._write("settings.json", merged)
@@ -105,15 +152,79 @@ class Store:
     def hole(self, number: int) -> dict[str, Any]:
         return self.settings["holes"][int(number) - 1]
 
+    def distance(self, a: int, b: int) -> float | None:
+        """Meters from hole a's flag to hole b's flag."""
+        ca, cb = self.hole(a)["color"], self.hole(b)["color"]
+        if ca == cb:
+            return None
+        return self.settings["distances"].get(pair_key(ca, cb))
+
+    def distance_text(self, meters: float | None, spoken: bool = False) -> str:
+        if meters is None:
+            return ""
+        total_in = round(meters / 0.0254)
+        ft, inch = divmod(total_in, 12)
+        units = self.settings["units"]
+        if spoken:
+            if units == "imperial":
+                return f"{ft} feet {inch}" if inch else f"{ft} feet"
+            return f"{meters:g} meters"
+        metric, imperial = f"{meters:g} m", f"{ft}′{inch}″"
+        return {"metric": metric, "imperial": imperial}.get(units, f"{metric} · {imperial}")
+
     def pars(self) -> dict[int, int]:
         return {h["number"]: int(h["par"]) for h in self.settings["holes"]}
 
     def course(self, course_id: str) -> dict[str, Any] | None:
+        if course_id == PROGRESSIVE:
+            return None
+        if course_id == RANDOM_COURSE:
+            order = list(range(1, HOLE_COUNT + 1))
+            random.shuffle(order)
+            return {"id": RANDOM_COURSE, "name": self.course_name(chain_legs(order), order),
+                    "legs": chain_legs(order)}
         return next((c for c in self.settings["courses"] if c["id"] == course_id), None)
+
+    def course_length(self, legs: list[list[int]]) -> float:
+        return round(sum(self.distance(a, b) or 0 for a, b in legs), 2)
+
+    def courses_with_length(self) -> list[dict[str, Any]]:
+        return [{**c, "length_m": self.course_length(c["legs"])} for c in self.settings["courses"]]
+
+    def difficulty_tiers(self) -> list[list[dict[str, Any]]]:
+        """Courses grouped by total distance, shortest group first."""
+        tiers: dict[float, list[dict[str, Any]]] = {}
+        for c in self.courses_with_length():
+            tiers.setdefault(round(c["length_m"], 1), []).append(c)
+        return [tiers[k] for k in sorted(tiers)]
+
+    def course_for_round(self, round_index: int, total_rounds: int) -> dict[str, Any]:
+        """Pick a course whose difficulty grows with the bracket round."""
+        tiers = self.difficulty_tiers()
+        if total_rounds <= 1 or len(tiers) == 1:
+            level = len(tiers) - 1
+        else:
+            level = round(round_index * (len(tiers) - 1) / (total_rounds - 1))
+        return dict(random.choice(tiers[level]))
+
+    def course_name(self, legs: list[list[int]], order: list[int] | None = None) -> str:
+        name = {h["number"]: h["name"] for h in self.settings["holes"]}
+        if order:
+            return " → ".join(name[n] for n in order)
+        return ", ".join(f"{name[a]}→{name[b]}" for a, b in legs)
 
     # ------------------------------------------------------------------- game
     def load_game(self) -> dict[str, Any] | None:
         return self._read("game.json", None)
+
+    def load_tournament(self) -> dict[str, Any] | None:
+        return self._read("tournament.json", None)
+
+    def save_tournament(self, state: dict[str, Any] | None) -> None:
+        if state is None:
+            (self.dir / "tournament.json").unlink(missing_ok=True)
+        else:
+            self._write("tournament.json", state)
 
     def save_game(self, state: dict[str, Any]) -> None:
         self._write("game.json", state)
@@ -121,82 +232,70 @@ class Store:
     # ------------------------------------------------------------------ stats
     # Only finished games are stored; all-time numbers are computed from them,
     # so re-recording a game (after an undo) never double counts.
-    def record_result(self, game: dict[str, Any], board: list[dict[str, Any]]) -> None:
-        played = [r for r in board if r["thru"]]
-        self.forget_game(game["id"], save=False)
-        if played:
-            course = game["course"]
-            self.stats["games"].insert(0, {
-                "id": game["id"],
-                "finished_at": game.get("finished_at") or time.time(),
-                "course": course["name"],
-                "holes": len(course["sequence"]),
-                "results": [
-                    {"name": r["name"], "pos": r["pos"], "strokes": r["strokes"],
-                     "to_par": r["to_par"], "thru": r["thru"], "aces": r["aces"]}
-                    for r in played
-                ],
-            })
-            del self.stats["games"][1000:]
+    def record_tournament(self, summary: dict[str, Any]) -> None:
+        self.forget_game(summary["id"], save=False)
+        self.stats["tournaments"].insert(0, summary)
+        del self.stats["tournaments"][500:]
         self._write("stats.json", self.stats)
 
     def forget_game(self, game_id: str, save: bool = True) -> None:
         self.stats["games"] = [g for g in self.stats["games"] if g["id"] != game_id]
+        self.stats["tournaments"] = [t for t in self.stats["tournaments"] if t["id"] != game_id]
         if save:
             self._write("stats.json", self.stats)
 
     def all_time(self) -> list[dict[str, Any]]:
+        """All-time match-play record per player name."""
         players: dict[str, dict[str, Any]] = {}
-        for g in reversed(self.stats["games"]):
-            multi = len(g["results"]) > 1
-            for r in g["results"]:
+        for t in reversed(self.stats["tournaments"]):
+            for r in t["players"]:
                 st = players.setdefault(r["name"].strip().lower(), {
-                    "name": r["name"], "games": 0, "wins": 0, "holes": 0, "strokes": 0,
-                    "to_par": 0, "aces": 0, "best_to_par": None, "best_course": None,
+                    "name": r["name"], "tournaments": 0, "titles": 0, "finals": 0,
+                    "matches": 0, "wins": 0, "losses": 0, "legs_won": 0, "legs_halved": 0,
+                    "legs_lost": 0, "aces": 0, "putts": 0, "legs": 0,
                 })
                 st["name"] = r["name"]
-                st["games"] += 1
-                st["wins"] += 1 if multi and r["pos"] == 1 else 0
-                st["holes"] += r["thru"]
-                st["strokes"] += r["strokes"]
-                st["to_par"] += r["to_par"]
-                st["aces"] += r.get("aces", 0)
-                if r["thru"] == g["holes"] and (
-                        st["best_to_par"] is None or r["to_par"] < st["best_to_par"]):
-                    st["best_to_par"] = r["to_par"]
-                    st["best_course"] = g["course"]
+                st["tournaments"] += 1
+                st["titles"] += r["name"] == t["champion"]
+                st["finals"] += r["name"] in (t["champion"], t["runner_up"])
+                for k in ("matches", "wins", "losses", "legs_won", "legs_halved", "legs_lost",
+                          "aces"):
+                    st[k] += r.get(k, 0)
+                st["putts"] += r.get("putts", 0)
+                st["legs"] += r.get("legs", 0)
         rows = []
         for st in players.values():
-            holes = st["holes"] or 1
-            rows.append({
-                **st,
-                "avg": round(st["strokes"] / holes, 2),
-                "avg_to_par": round(st["to_par"] / holes, 2),
-                "win_rate": round(st["wins"] / st["games"], 2) if st["games"] else 0,
-            })
-        rows.sort(key=lambda r: (-r["wins"], r["avg_to_par"], -r["games"]))
+            rows.append({**st,
+                         "avg_putts": round(st["putts"] / st["legs"], 2) if st["legs"] else None,
+                         "win_rate": round(st["wins"] / st["matches"], 2) if st["matches"] else 0})
+        rows.sort(key=lambda r: (-r["titles"], -r["finals"], -r["wins"], r["losses"],
+                                 -(r["legs_won"] - r["legs_lost"])))
         return rows
 
     def clear_stats(self) -> None:
-        self.stats = {"games": []}
+        self.stats = {"games": [], "tournaments": []}
         self._write("stats.json", self.stats)
 
 
 def validate_courses(courses: Any) -> list[dict[str, Any]]:
+    """Keep well-formed courses. Old saved courses (a plain hole order) become legs."""
     out = []
     seen = set()
     for i, c in enumerate(courses or []):
         try:
-            holes = [int(h) for h in c.get("holes", [])]
+            if "legs" in c:
+                legs = [[int(a), int(b)] for a, b in c["legs"]]
+            else:
+                legs = chain_legs([int(h) for h in c.get("holes", [])])
         except (TypeError, ValueError):
             continue
-        holes = [h for h in holes if 1 <= h <= HOLE_COUNT]
-        if not holes:
+        legs = [leg for leg in legs if all(1 <= h <= HOLE_COUNT for h in leg)]
+        if not legs:
             continue
         cid = str(c.get("id") or f"c{i}")[:40]
-        while cid in seen:
+        while cid in seen or cid in (RANDOM_COURSE, PROGRESSIVE):
             cid += "x"
         seen.add(cid)
-        out.append({"id": cid, "name": str(c.get("name") or f"Course {i + 1}")[:40],
-                    "holes": holes[:36]})
+        out.append({"id": cid, "name": str(c.get("name") or f"Course {i + 1}")[:60],
+                    "legs": legs[:36]})
     return out or default_courses()

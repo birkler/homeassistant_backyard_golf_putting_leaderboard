@@ -1,7 +1,7 @@
 name: Backyard Golf
-version: "0.1.0"
+version: "0.3.0"
 slug: backyard_golf
-description: Putting competition for the backyard green. Guests join from their phones, the current hole lights up and each turn is announced.
+description: Backyard putting tournament. Guests join from their phones, a raffle draws a knockout bracket, the target flag lights up and each turn is announced.
 url: https://github.com/birkler/homeassistant_backyard_golf_putting_leaderboard
 arch:
   - aarch64

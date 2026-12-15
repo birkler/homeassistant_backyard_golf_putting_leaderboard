@@ -5,16 +5,11 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const toPar = (v) => (v === 0 ? "E" : v > 0 ? `+${v}` : `${v}`);
-const parCls = (v) => (v < 0 ? "under" : v > 0 ? "over" : "");
 
-const ORDER_LABELS = [["fixed", "Same order every hole"], ["rotate", "Rotate who starts"],
-  ["honors", "Best on last hole starts"]];
 let S = null;               // latest server snapshot
 let me = JSON.parse(localStorage.getItem("bg_player") || "null");
 let pin = localStorage.getItem("bg_pin") || "";
 let isAdmin = false;
-let showScoreFor = false;   // let a spectator enter a score for the current player
 let tab = "play";
 let lastTurnKey = "";
 let settingsLoaded = false;
@@ -65,8 +60,25 @@ function connect() {
 
 // ------------------------------------------------------------------ helpers
 const game = () => S.game;
-const holeName = (n) => (S.settings.holes.find((h) => h.number === n) || {}).name || `Hole ${n}`;
-const myPlayer = () => me && game().players.find((p) => p.id === me.id);
+const FLAG_CSS = { red: "#ef4444", white: "#f5f5f5", yellow: "#facc15", blue: "#3b82f6" };
+const holeOf = (n) => S.settings.holes.find((h) => h.number === n) || { name: `Flag ${n}`, color: "white" };
+const holeName = (n) => holeOf(n).name;
+const flagC = (c) => `<span class="flag" style="background:${FLAG_CSS[c]}"></span>`;
+const flag = (n) => `<span class="flag" style="background:${FLAG_CSS[holeOf(n).color] || "#fff"}"></span>`;
+const legHtml = (a, b) => `${flag(a)}${esc(holeName(a))} → ${flag(b)}${esc(holeName(b))}`;
+const tour = () => S.tournament;
+const pairKey = (c1, c2) => [c1, c2].sort().join("-");
+function distanceText(a, b) {
+  const ca = holeOf(a).color, cb = holeOf(b).color;
+  const m = ca === cb ? null : S.settings.distances[pairKey(ca, cb)];
+  if (m == null) return "";
+  const inches = Math.round(m / 0.0254);
+  const metric = `${m} m`, imperial = `${Math.floor(inches / 12)}′${inches % 12}″`;
+  return { metric, imperial }[S.settings.units] || `${metric} · ${imperial}`;
+}
+const tourRunning = () => tour() && tour().status === "playing";
+const lobbyPlayers = () => S.lobby || [];
+const myPlayer = () => me && lobbyPlayers().find((p) => p.id === me.id);
 
 function routeFromHash() {
   const h = (location.hash || "#play").slice(1);
@@ -116,91 +128,199 @@ function render() {
 }
 
 function notifyTurn() {
-  const cur = game().current;
-  const key = cur ? `${game().id}:${cur.step}:${cur.player_id}` : "";
-  if (key && key !== lastTurnKey && me && cur.player_id === me.id && navigator.vibrate) {
-    navigator.vibrate([200, 100, 200]);
+  const g = game();
+  const cur = g.current;
+  const key = cur ? `${g.id}:${cur.step}` : "";
+  const mine = cur && me && g.players.some((p) => p.id === me.id);
+  if (key && key !== lastTurnKey && mine && navigator.vibrate) {
+    try { navigator.vibrate([200, 100, 200]); } catch (e) { /* not allowed yet */ }
   }
-  if (key !== lastTurnKey) showScoreFor = false;
+  if (key !== lastTurnKey) openEntry = new Set();
   lastTurnKey = key;
 }
 
+const sideColor = (id) => {
+  const ps = game().players;
+  return id === ps[0]?.id ? SIDE[0] : id === ps[1]?.id ? SIDE[1] : "#4b5563";
+};
+
 function nowCard(cur, big = false) {
-  const mine = !big && me && cur.player_id === me.id;
-  const next = game().players.find((p) => p.id === cur.next_player_id);
+  const g = game();
+  const mine = !big && me && g.players.some((p) => p.id === me.id);
   return `<div class="card now ${mine ? "mine" : ""}">
-    ${mine ? `<div class="yourturn">It's your turn!</div>` : `<div class="label">Now putting</div>`}
-    <div class="who">${esc(cur.player)}</div>
-    <div class="where">${esc(holeName(cur.hole))} · Par ${cur.par}</div>
-    <div class="muted small">Hole ${cur.step + 1} of ${cur.steps} · ${esc(game().course.name)}</div>
-    ${courseStrip(cur)}
-    ${!big && next ? `<div class="muted small" style="margin-top:10px">Up next: <b>${esc(next.name)}</b></div>` : ""}
+    ${mine ? `<div class="yourturn">You're up!</div>` : `<div class="label">Now playing</div>`}
+    <div class="who-two">${g.players.map((p) =>
+      `<span class="side-pill" style="background:${sideColor(p.id)}">${esc(p.name)}</span>`).join(`<span class="amp">&amp;</span>`)}</div>
+    <div class="where">${legHtml(cur.from_hole, cur.hole)}</div>
+    ${distanceText(cur.from_hole, cur.hole) ? `<div class="dist">${distanceText(cur.from_hole, cur.hole)}</div>` : ""}
+    <div class="muted small">Hole ${cur.step + 1} of ${cur.steps}${cur.step >= cur.regulation ? " · sudden death" : ""}</div>
+    <div class="entered-row">${g.players.map((p) => `<span class="ent ${cur.entered[p.id] ? "yes" : ""}">
+      ${esc(p.name)}: ${cur.entered[p.id] ? "✓ entered" : "putting…"}</span>`).join("")}</div>
   </div>`;
 }
 
-function courseStrip(cur) {
-  const seq = game().course.sequence;
-  return `<div class="course-strip">${seq.map((h, i) =>
-    `<span class="chip ${i < cur.step ? "done" : ""} ${i === cur.step ? "cur" : ""}">${h}</span>`).join("")}</div>`;
+// One entry panel per player: putt count buttons and "Concede hole".
+function entryPanel(p, cur, open) {
+  const done = cur.entered[p.id];
+  if (!open) {
+    return `<button class="secondary entry-open" data-open="${p.id}" style="border-left:6px solid ${sideColor(p.id)}">
+      Enter putts for ${esc(p.name)}${done ? " ✓" : ""}</button>`;
+  }
+  const max = cur.max_putts || S.settings.max_strokes;
+  let btns = "";
+  for (let i = 1; i <= max; i++) btns += `<button data-pid="${p.id}" data-n="${i}" class="${i === 1 ? "ace" : ""}">${i}</button>`;
+  return `<div class="entry" style="border-color:${sideColor(p.id)}">
+    <div class="entry-head" style="background:${sideColor(p.id)}">${esc(p.name)}
+      <span>${done ? "✓ entered, tap to change" : "how many putts?"}</span></div>
+    <div class="strokes">${btns}</div>
+    <button class="concede" data-concede="${p.id}">🏳️ ${esc(p.name)} concedes hole</button>
+  </div>`;
 }
 
-function scoreButtons(cur) {
-  const max = S.settings.max_strokes;
-  let html = `<div class="strokes">`;
-  for (let i = 1; i <= max; i++) {
-    html += `<button class="${i === 1 ? "ace" : ""}" data-strokes="${i}">${i}${i === max ? "+" : ""}</button>`;
+let openEntry = new Set();
+
+function entryCard(cur, all = false) {
+  const g = game();
+  const mineIn = me && g.players.some((p) => p.id === me.id);
+  const panels = g.players.map((p) =>
+    entryPanel(p, cur, all || openEntry.has(p.id) || (mineIn && p.id === me.id))).join("");
+  return `<div class="card"><div class="entries">${panels}</div>
+    <div class="row" style="margin-top:12px">
+    <button class="secondary small" data-repeat>🔊 Repeat announcement</button></div></div>`;
+}
+
+function bindEntry(el) {
+  el.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", () => {
+    openEntry.add(b.dataset.open); render();
+  }));
+  el.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () =>
+    submitPutts(b.dataset.pid, +b.dataset.n)));
+  el.querySelectorAll("[data-concede]").forEach((b) => b.addEventListener("click", () => {
+    if (confirmTwice(b)) concedeLeg(b.dataset.concede);
+  }));
+  el.querySelectorAll("[data-repeat]").forEach((b) =>
+    b.addEventListener("click", () => act("api/announce", {}, "Announcing…")));
+}
+
+// Ryder Cup look: the first putter of a match plays in blue, the other in red.
+const SIDE = ["#1d4ed8", "#c8102e"];
+
+function matchHeader() {
+  const t = tour();
+  const g = game();
+  const r = g.result;
+  if (!r || g.players.length !== 2) return "";
+  const [a, b] = g.players;
+  const sideOf = (id) => (id === a.id ? SIDE[0] : id === b.id ? SIDE[1] : null);
+  const statusColor = sideOf(r.leader) || "#4b5563";
+  const final = g.status === "finished";
+  const sub = final ? (r.detail || "Final") : r.dormie ? "DORMIE" : r.thru ? `Thru ${r.thru}` : "1st hole";
+  const seq = g.course.sequence;
+  const cells = seq.map(([fa, fb], i) => {
+    const run = r.running[i];
+    const head = `<div class="rc-leg">${i + 1}<br>${flag(fa)}${flag(fb)}</div>`;
+    if (!run) return `<div class="rc-col">${head}<div class="rc-cell empty"></div></div>`;
+    const bg = sideOf(run.leader) || "#4b5563";
+    return `<div class="rc-col">${head}<div class="rc-cell" style="background:${bg}">${run.leader ? run.lead : "AS"}</div></div>`;
+  }).join("");
+  return `<div class="card rc"><div class="label">${esc(t.current_round)}</div>
+    <div class="rc-row">
+      <div class="rc-name" style="background:${SIDE[0]}">${esc(a.name)}</div>
+      <div class="rc-status" style="background:${statusColor}">${esc(r.text)}</div>
+      <div class="rc-name right" style="background:${SIDE[1]}">${esc(b.name)}</div>
+    </div>
+    <div class="rc-sub ${r.dormie ? "dormie" : ""}">${esc(sub)}</div>
+    <div class="rc-strip">${cells}</div>
+    <div class="muted small" style="margin-top:6px">${esc(g.course.name)}</div></div>`;
+}
+
+function myTournamentStatus() {
+  const t = tour();
+  if (!me) return "";
+  const inTour = t.players.some((p) => p.id === me.id);
+  if (!inTour) return "";
+  if (t.eliminated.includes(me.id)) {
+    return `<div class="card center muted">You're out this time. Cheer on the others! 👏</div>`;
   }
-  return html + `</div>`;
+  if (game().players.some((p) => p.id === me.id)) return "";
+  // Find my next match.
+  for (const rnd of t.rounds) {
+    for (const m of rnd) {
+      if (m.winner) continue;
+      if (m.a === me.id || m.b === me.id) {
+        const opp = m.a === me.id ? m.b_name : m.a_name;
+        return `<div class="card center">Your next match: <b>${esc(t.round_names[m.round])}</b>
+          ${opp ? `against <b>${esc(opp)}</b>` : "(opponent not decided yet)"}</div>`;
+      }
+    }
+  }
+  return "";
+}
+
+function championBanner() {
+  const t = tour();
+  if (t.champion_name) {
+    return `<div class="card"><div class="banner">🏆 ${esc(t.champion_name)}</div>
+      <p class="center muted">Champion · beat ${esc(t.runner_up_name)} in the final</p></div>`;
+  }
+  return `<div class="card center muted">The tournament was ended early.</div>`;
+}
+
+function bracket() {
+  const t = tour();
+  return `<div class="bracket">${t.rounds.map((rnd, r) => `<div class="b-round">
+    <div class="b-title">${esc(t.round_names[r])}</div>
+    <div class="b-matches">${rnd.map((m) => `<div class="b-match ${m.current ? "cur" : ""}">
+      ${[[m.a, m.a_name], [m.b, m.b_name]].map(([id, name], k) => {
+        const cls = !id ? "empty" : m.winner ? (m.winner === id ? "win" : "lose") : "";
+        const label = name || (m.bye && k === 1 ? "bye" : "—");
+        return `<div class="b-p ${cls} ${me && id === me.id ? "me" : ""}">${esc(label)}</div>`;
+      }).join("")}
+      ${m.result && m.result !== "bye" ? `<div class="b-res">${esc(m.result)}</div>` : ""}
+    </div>`).join("")}</div></div>`).join("")}</div>`;
 }
 
 function renderPlay() {
   const el = $("#view-play");
   const g = game();
+  const t = tour();
   const p = myPlayer();
   let html = "";
 
-  if (g.status === "lobby") {
+  if (t && t.status === "playing") {
+    html += matchHeader();
+    html += myTournamentStatus();
+    const cur = g.current;
+    if (cur) {
+      html += nowCard(cur);
+      html += entryCard(cur);
+    }
+    html += `<div class="card"><h2>Scorecard</h2>${scorecard()}</div>`;
+    html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
+  } else if (t) {
+    html += championBanner();
+    html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
+    html += `<div class="card"><h2>Standings</h2>${standingsTable()}</div>`;
+  } else {
     if (!p) {
-      html += `<div class="card"><h2>Join the competition</h2>
+      html += `<div class="card"><h2>Join the tournament</h2>
         <div class="row"><input id="join-name" class="grow" maxlength="20" placeholder="Your name"
           autocomplete="nickname" value="${esc(me?.name || "")}">
         <button id="join-btn">Join</button></div></div>`;
     } else {
       html += `<div class="card center"><h2>You're in, ${esc(p.name)}! 🎉</h2>
-        <p class="muted">Waiting for the host to start the game.</p>
+        <p class="muted">Waiting for the host to draw the bracket.</p>
         <button class="secondary small" id="leave-btn">Leave</button></div>`;
     }
-    html += `<div class="card"><h2>Players (${g.players.length})</h2>${playerList(g.players)}</div>`;
+    html += `<div class="card"><h2>Players (${lobbyPlayers().length})</h2>${playerList(lobbyPlayers())}</div>`;
     html += `<div class="card">${qrBlock()}</div>`;
-  } else if (g.status === "playing") {
-    const cur = g.current;
-    const mine = me && cur.player_id === me.id;
-    html += nowCard(cur);
-    html += `<div class="card">`;
-    if (mine || showScoreFor) {
-      html += `<h2 class="center">How many putts${mine ? "" : ` for ${esc(cur.player)}`}?</h2>${scoreButtons(cur)}`;
-    } else {
-      html += `<div class="row"><button class="secondary grow" id="score-for">Enter score for ${esc(cur.player)}</button></div>`;
-    }
-    html += `<div class="row" style="margin-top:12px">
-      <button class="secondary small" id="repeat-btn">🔊 Repeat announcement</button></div></div>`;
-    html += `<div class="card"><h2>Leaderboard</h2>${boardTable(g.leaderboard, cur)}</div>`;
-  } else {
-    const winners = g.leaderboard.filter((r) => r.pos === 1 && r.thru);
-    html += `<div class="card"><div class="banner">🏆 ${winners.map((w) => esc(w.name)).join(" & ") || "Game over"}</div>
-      <p class="center muted">${esc(g.course?.name || "")}</p></div>`;
-    html += `<div class="card"><h2>Final results</h2>${boardTable(g.leaderboard)}</div>`;
-    html += `<div class="card"><h2>Scorecard</h2>${scorecard()}</div>`;
   }
   el.innerHTML = html;
 
   $("#join-btn", el)?.addEventListener("click", join);
   $("#join-name", el)?.addEventListener("keydown", (e) => e.key === "Enter" && join());
   $("#leave-btn", el)?.addEventListener("click", leave);
-  $("#score-for", el)?.addEventListener("click", () => { showScoreFor = true; renderPlay(); });
-  $("#repeat-btn", el)?.addEventListener("click", () => act("api/announce", {}, "Announcing…"));
-  el.querySelectorAll("[data-strokes]").forEach((b) =>
-    b.addEventListener("click", () => submitScore(+b.dataset.strokes)));
+  bindEntry(el);
 }
 
 function playerList(players, admin = false) {
@@ -209,56 +329,66 @@ function playerList(players, admin = false) {
     <span class="dot" style="background:${p.color}"></span>
     <span class="grow">${esc(p.name)}${me && p.id === me.id ? " <span class='muted small'>(you)</span>" : ""}</span>
     ${admin ? `<span class="spacer"></span>
-      ${game().status === "lobby" ? `<button class="secondary small" data-up="${i}" ${i ? "" : "disabled"}>▲</button>
-      <button class="secondary small" data-down="${i}" ${i < players.length - 1 ? "" : "disabled"}>▼</button>` : ""}
       <button class="danger small" data-remove="${p.id}">✕</button>` : ""}
   </li>`).join("")}</ul>`;
 }
 
-function boardTable(rows, cur) {
-  if (!rows.length) return `<p class="muted">No players yet.</p>`;
-  const total = game().course ? game().course.sequence.length : 0;
-  return `<table><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th>
-    <th class="num">Putts</th><th class="num">Par</th><th class="num">Aces</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr class="${cur && cur.player_id === r.id ? "cur" : ""}">
-      <td class="pos">${r.thru ? (r.tied ? "T" : "") + r.pos : "–"}</td>
-      <td><span class="dot" style="display:inline-block;background:${r.color}"></span> ${esc(r.name)}</td>
-      <td class="num">${total && r.thru === total ? "F" : r.thru}</td>
-      <td class="num">${r.strokes}</td>
-      <td class="num ${parCls(r.to_par)}">${r.thru ? toPar(r.to_par) : "–"}</td>
+// How far everyone got in this tournament, match-play numbers only.
+function standingsTable() {
+  const rows = tour().standings;
+  return `<table class="standings"><thead><tr><th>Player</th><th class="num">Matches<br>W–L</th>
+    <th class="num">Holes<br>W–H–L</th><th class="num">Aces</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="${r.out ? "out" : ""}">
+      <td><span class="dot" style="display:inline-block;background:${r.color}"></span> <b>${esc(r.name)}</b>
+        <div class="small ${r.status === "Champion" ? "champ" : "muted"}">${esc(r.status)}</div></td>
+      <td class="num">${r.wins}–${r.losses}</td>
+      <td class="num">${r.legs_won}–${r.legs_halved}–${r.legs_lost}</td>
       <td class="num">${r.aces || ""}</td></tr>`).join("")}
   </tbody></table>`;
 }
 
+// Match scorecard: putts per hole; the hole winner's cell takes their side color.
 function scorecard() {
   const g = game();
-  if (!g.course) return "";
-  const seq = g.course.sequence, pars = g.course.pars;
+  if (!g.course || g.players.length !== 2) return "";
+  const seq = g.course.sequence;
   const cur = g.current;
-  let html = `<div class="scorecard"><table><thead><tr><th>Hole</th>
-    ${seq.map((h) => `<th>${h}</th>`).join("")}<th>Tot</th></tr>
-    <tr><th class="muted">Par</th>${pars.map((p) => `<th class="muted">${p}</th>`).join("")}
-    <th class="muted">${pars.reduce((a, b) => a + b, 0)}</th></tr></thead><tbody>`;
-  for (const r of g.leaderboard) {
-    html += `<tr><td>${esc(r.name)}</td>${r.scores.map((s, i) => {
-      let cls = "";
-      if (s === 1) cls = "sc-ace";
-      else if (s != null && s < pars[i]) cls = "sc-under";
-      else if (s != null && s > pars[i]) cls = "sc-over";
-      if (cur && cur.step === i && cur.player_id === r.id) cls += " sc-cur";
-      return `<td><span class="${cls}" style="padding:2px 5px">${s ?? "·"}</span></td>`;
-    }).join("")}<td><b>${r.strokes}</b></td></tr>`;
-  }
-  return html + `</tbody></table></div>`;
+  const [a, b] = g.players;
+  const run = g.result?.running || [];
+  const row = (p) => `<tr><td><span class="lp-name" style="background:${sideColor(p.id)}">${esc(p.name)}</span></td>
+    ${seq.map((_, i) => {
+      const v = g.scores[p.id][i];
+      const won = run[i] && run[i].won === p.id;
+      const live = cur && cur.step === i && cur.entered[p.id] ? "✓" : "";
+      const conceded = run[i] && run[i].conceded_by === p.id;
+      const style = won ? `background:${sideColor(p.id)};color:#fff` : "";
+      return `<td><span class="sc ${cur && cur.step === i ? "sc-cur" : ""}" style="${style}">${conceded ? "🏳️" : v ?? (live || (run[i] ? "–" : "·"))}</span></td>`;
+    }).join("")}</tr>`;
+  return `<div class="scorecard"><table><thead><tr><th>Hole</th>
+    ${seq.map(([fa, fb], i) => `<th>${i + 1}<br>${flag(fa)}${flag(fb)}</th>`).join("")}</tr></thead>
+    <tbody>${row(a)}${row(b)}
+    <tr><td class="muted small">Match</td>${seq.map((_, i) => {
+      const r = run[i];
+      if (!r) return "<td></td>";
+      return `<td><span class="sc" style="background:${r.leader ? sideColor(r.leader) : "#4b5563"};color:#fff">${r.leader ? r.lead : "AS"}</span></td>`;
+    }).join("")}</tr></tbody></table></div>`;
 }
 
 function renderBoard(el) {
   const g = game();
+  const t = tour();
   let html = "";
-  if (g.status === "playing") html += nowCard(g.current);
-  html += `<div class="card"><h2>${g.status === "finished" ? "Final results" : "Leaderboard"}</h2>
-    ${boardTable(g.leaderboard, g.current)}</div>`;
-  if (g.course) html += `<div class="card"><h2>Scorecard</h2>${scorecard()}</div>`;
+  if (!t) {
+    html += `<div class="card"><h2>Waiting for the draw</h2>${playerList(lobbyPlayers())}</div>`;
+  } else {
+    if (t.status === "playing") {
+      html += matchHeader();
+      if (g.current) html += nowCard(g.current);
+    } else html += championBanner();
+    html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
+    html += `<div class="card"><h2>Standings</h2>${standingsTable()}</div>`;
+    if (t.status === "playing" && g.course) html += `<div class="card"><h2>Scorecard</h2>${scorecard()}</div>`;
+  }
   html += `<div class="card">${qrBlock()}
     <p class="small muted">Big screen? Open <a href="#tv">TV mode</a>.
     Image for Home Assistant: <a href="leaderboard.png" target="_blank">leaderboard.png</a></p></div>`;
@@ -267,18 +397,24 @@ function renderBoard(el) {
 
 function renderTV() {
   const g = game();
+  const t = tour();
   let left = "";
-  if (g.status === "playing") left += nowCard(g.current, true);
-  else if (g.status === "finished") {
-    const winners = g.leaderboard.filter((r) => r.pos === 1 && r.thru);
-    left += `<div class="card"><div class="banner">🏆 ${winners.map((w) => esc(w.name)).join(" & ")}</div></div>`;
-  } else left += `<div class="card now"><div class="who">Join the game!</div>
-    <div class="where">${g.players.length} player(s) ready</div></div>`;
-  left += `<div class="card">${boardTable(g.leaderboard, g.current)}</div>`;
+  let right = `<div class="card">${qrBlock()}</div>`;
+  if (!t) {
+    left += `<div class="card now"><div class="who">Join the tournament!</div>
+      <div class="where">${lobbyPlayers().length} player(s) signed up</div></div>
+      <div class="card">${playerList(lobbyPlayers())}</div>`;
+  } else {
+    if (t.status === "playing") {
+      left += matchHeader();
+      if (g.current) left += nowCard(g.current, true);
+      right += `<div class="card"><h2>Scorecard</h2>${scorecard()}</div>`;
+    } else left += championBanner();
+    left += `<div class="card">${bracket()}</div>`;
+    right += `<div class="card"><h2>Standings</h2>${standingsTable()}</div>`;
+  }
   $("#view-tv").innerHTML = `<div class="tv-grid"><div>${left}</div>
-    <div><div class="card">${qrBlock()}</div>
-    ${g.course ? `<div class="card"><h2>${esc(g.course.name)}</h2>${scorecard()}</div>` : ""}
-    <p class="small muted"><a href="#play">Exit TV mode</a></p></div></div>`;
+    <div>${right}<p class="small muted"><a href="#play">Exit TV mode</a></p></div></div>`;
 }
 
 // ------------------------------------------------------------------ actions
@@ -300,10 +436,16 @@ async function leave() {
   localStorage.setItem("bg_player", JSON.stringify(me));
 }
 
-async function submitScore(strokes) {
+async function submitPutts(pid, n) {
   const cur = game().current;
-  const r = await act("api/score", { strokes, player_id: cur.player_id, step: cur.step });
-  if (r) toast(`${cur.player}: ${strokes} ${strokes === 1 ? "putt — ACE! 🎉" : "putts"}`);
+  const p = game().players.find((x) => x.id === pid);
+  const r = await act("api/putts", { player_id: pid, putts: n, step: cur.step });
+  if (r) toast(`${p.name}: ${n} ${n === 1 ? "putt, ACE! 🎉" : "putts"}`);
+}
+
+async function concedeLeg(pid) {
+  const cur = game().current;
+  await act("api/concede", { player_id: pid, step: cur.step }, "Hole conceded");
 }
 
 async function loadStats() {
@@ -311,20 +453,18 @@ async function loadStats() {
   let data;
   try { data = await api("api/stats"); } catch (e) { el.innerHTML = `<div class="card">${esc(e.message)}</div>`; return; }
   const rows = data.players;
-  el.innerHTML = `<div class="card"><h2>All-time</h2>${rows.length ? `<table><thead><tr>
-      <th>Player</th><th class="num">Games</th><th class="num">Wins</th><th class="num">Avg putts</th>
-      <th class="num">Avg vs par</th><th class="num">Best</th><th class="num">Aces</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.games}</td><td class="num">${r.wins}</td>
-      <td class="num">${r.avg.toFixed(2)}</td>
-      <td class="num ${parCls(r.avg_to_par)}">${r.avg_to_par > 0 ? "+" : ""}${r.avg_to_par.toFixed(2)}</td>
-      <td class="num">${r.best_to_par == null ? "–" : toPar(r.best_to_par)}</td>
-      <td class="num">${r.aces}</td></tr>`).join("")}</tbody></table>`
-      : `<p class="muted">Finish a game to start the record book.</p>`}</div>
-    <div class="card"><h2>Recent games</h2>${data.games.length ? data.games.map((g) => `
-      <div style="margin-bottom:10px"><b>${esc(g.course)}</b>
-      <span class="muted small">· ${g.holes} holes · ${new Date(g.finished_at * 1000).toLocaleString()}</span>
-      <div class="small">${g.results.map((r) => `${r.pos}. ${esc(r.name)} ${r.strokes} (${toPar(r.to_par)})`).join(" · ")}</div></div>`).join("")
-      : `<p class="muted">No games yet.</p>`}</div>`;
+  el.innerHTML = `<div class="card"><h2>All-time match play</h2>${rows.length ? `<table><thead><tr>
+      <th>Player</th><th class="num">🏆</th><th class="num">Finals</th><th class="num">Matches<br>W–L</th>
+      <th class="num">Holes<br>W–H–L</th><th class="num">Aces</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.titles || ""}</td>
+      <td class="num">${r.finals || ""}</td><td class="num">${r.wins}–${r.losses}</td>
+      <td class="num">${r.legs_won}–${r.legs_halved}–${r.legs_lost}</td>
+      <td class="num">${r.aces || ""}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="muted">Finish a tournament to start the record book.</p>`}</div>
+    <div class="card"><h2>Past champions</h2>${data.tournaments.length ? data.tournaments.map((t) => `
+      <div style="margin-bottom:10px">🏆 <b>${esc(t.champion)}</b> beat ${esc(t.runner_up)} in the final
+      <span class="muted small">· ${t.players.length} players · ${new Date(t.finished_at * 1000).toLocaleString()}</span></div>`).join("")
+      : `<p class="muted">No tournaments yet.</p>`}</div>`;
 }
 
 // ------------------------------------------------------------------ host
@@ -356,60 +496,60 @@ function renderHostGame() {
   if (!S.ha_connected) html += `<div class="warn">Not connected to Home Assistant: lights, announcements and sensors are off.</div>`;
   else if (S.ha_error) html += `<div class="warn">Home Assistant error: ${esc(S.ha_error)}</div>`;
 
-  if (g.status === "lobby") {
-    html += `<div class="card"><h2>Start a game</h2>
-      <label>Course</label><select id="g-course">${st.courses.map((c) =>
-        `<option value="${esc(c.id)}" ${c.id === st.default_course ? "selected" : ""}>${esc(c.name)} — ${c.holes.join(" → ")}</option>`).join("")}</select>
-      <div class="row"><div class="grow"><label>Laps</label>
-        <input id="g-laps" type="number" min="1" max="9" value="${st.default_laps}"></div>
-        <div class="grow"><label>Turn order</label><select id="g-order">
-          ${ORDER_LABELS.map(([v, l]) => `<option value="${v}" ${v === st.default_order ? "selected" : ""}>${l}</option>`).join("")}
-        </select></div></div>
-      <label class="check"><input type="checkbox" id="g-shuffle"> Shuffle player order</label>
-      <button class="big" id="g-start" style="margin-top:12px" ${g.players.length ? "" : "disabled"}>
-        Start game (${g.players.length} player${g.players.length === 1 ? "" : "s"})</button></div>`;
-  } else if (g.status === "playing") {
-    html += nowCard(g.current);
-    html += `<div class="card"><h2>Game controls</h2>
-      <h3>Score for ${esc(g.current.player)}</h3>${scoreButtons(g.current)}
-      <div class="row" style="margin-top:12px">
-      <button class="secondary" data-g="undo" ${g.can_undo ? "" : "disabled"}>↶ Undo</button>
-      <button class="secondary" data-g="skip">Skip ${esc(g.current.player)} for now</button>
-      <button class="secondary" id="h-repeat">🔊 Repeat</button>
-      <button class="danger" data-g="end">End game</button></div>
-      ${S.last_message ? `<p class="small muted">Last announcement: “${esc(S.last_message)}”</p>` : ""}</div>`;
-  } else {
-    html += `<div class="card"><h2>Game finished</h2><div class="row">
-      <button data-g="new">New game, same players</button>
-      <button class="secondary" data-g="undo" ${g.can_undo ? "" : "disabled"}>↶ Undo last score</button>
+  const t = tour();
+  const n = lobbyPlayers().length;
+  if (t && t.status !== "playing") {
+    html += championBanner();
+    html += `<div class="card"><h2>Tournament finished</h2><div class="row">
+      <button data-g="new">New tournament, same players</button>
+      <button class="secondary" data-g="undo" ${t.can_undo ? "" : "disabled"}>↶ Undo last putt</button>
       </div></div>`;
+  } else if (!t) {
+    html += `<div class="card"><h2>Start the tournament</h2>
+      <label>Rounds (order of the flags)</label><select id="g-course">
+        <option value="progressive" ${st.default_course === "progressive" ? "selected" : ""}>📈 Longer putts each round: short early, longest in the final</option>
+        <option value="random" ${st.default_course === "random" ? "selected" : ""}>🎲 Random round for every match</option>
+        ${st.courses.slice().sort((x, y) => x.length_m - y.length_m).map((c) =>
+        `<option value="${esc(c.id)}" ${c.id === st.default_course ? "selected" : ""}>${esc(c.name)} (${c.length_m} m)</option>`).join("")}</select>
+      <div class="row">
+        <div class="grow"><label>Rounds per match</label><input id="g-mlaps" type="number" min="1" max="9" value="${st.match_laps}"></div>
+        <div class="grow"><label>Rounds in the final</label><input id="g-flaps" type="number" min="1" max="9" value="${st.final_laps}"></div></div>
+      <p class="small muted">Match play: the fewer putts wins the hole, the most holes wins the match.
+        All square after the round goes to sudden death. The raffle draws the bracket; byes are random.</p>
+      <button class="big" id="g-start" style="margin-top:6px" ${n >= 2 ? "" : "disabled"}>
+        🎟️ Draw and start (${n} player${n === 1 ? "" : "s"})</button></div>`;
+  } else if (g.current) {
+    html += matchHeader();
+    html += nowCard(g.current);
+    html += `<div class="card"><h2>Match controls</h2>
+      </div>${entryCard(g.current, true)}<div class="card">
+      <div class="row">
+      <button class="secondary" data-g="undo" ${t.can_undo ? "" : "disabled"}>↶ Undo</button>
+      <button class="danger" data-g="end">End tournament</button></div>
+      ${S.last_message ? `<p class="small muted">Last announcement: “${esc(S.last_message)}”</p>` : ""}</div>`;
   }
 
-  html += `<div class="card"><h2>Players</h2>${playerList(g.players, true)}
-    ${g.status === "lobby" ? `<div class="row" style="margin-top:10px">
+  if (t) html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
+  const lobbyOpen = !t;
+  html += `<div class="card"><h2>Players</h2>${playerList(lobbyPlayers(), !tourRunning())}
+    ${lobbyOpen ? `<div class="row" style="margin-top:10px">
       <input id="add-name" class="grow" maxlength="20" placeholder="Add a player without a phone">
       <button id="add-btn" class="secondary">Add</button></div>` : ""}
     <div class="row" style="margin-top:10px">
-      ${g.status !== "playing" ? `<button class="danger small" data-g="reset">Remove everyone</button>` : ""}</div></div>`;
+      ${!tourRunning() ? `<button class="danger small" data-g="reset">Remove everyone</button>` : ""}</div></div>`;
   el.innerHTML = html;
 
   $("#g-start", el)?.addEventListener("click", () => act("api/admin/start", {
-    course_id: $("#g-course").value, laps: +$("#g-laps").value,
-    order_mode: $("#g-order").value, shuffle: $("#g-shuffle").checked }));
+    course_id: $("#g-course").value, match_laps: +$("#g-mlaps").value, final_laps: +$("#g-flaps").value }));
   el.querySelectorAll("[data-g]").forEach((b) => b.addEventListener("click", () => {
     const a = b.dataset.g;
     if ((a === "end" || a === "reset") && !confirmTwice(b)) return;
     act(`api/admin/game/${a}`);
   }));
-  $("#h-repeat", el)?.addEventListener("click", () => act("api/announce", {}, "Announcing…"));
-  el.querySelectorAll("[data-strokes]").forEach((b) => b.addEventListener("click", () => submitScore(+b.dataset.strokes)));
+  bindEntry(el);
   el.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", () => {
     if (confirmTwice(b)) act("api/admin/remove_player", { player_id: b.dataset.remove });
   }));
-  const ids = g.players.map((p) => p.id);
-  const move = (i, j) => { [ids[i], ids[j]] = [ids[j], ids[i]]; act("api/admin/reorder", { order: ids }); };
-  el.querySelectorAll("[data-up]").forEach((b) => b.addEventListener("click", () => move(+b.dataset.up, +b.dataset.up - 1)));
-  el.querySelectorAll("[data-down]").forEach((b) => b.addEventListener("click", () => move(+b.dataset.down, +b.dataset.down + 1)));
   const add = async () => {
     const r = await act("api/admin/add_player", { name: $("#add-name").value });
     if (r) $("#add-name").value = "";
@@ -451,14 +591,23 @@ async function loadSettings() {
 
   el.innerHTML = `
   ${ents.error ? `<div class="warn">${esc(ents.error)}: dropdowns are empty.</div>` : ""}
-  <div class="card"><h2>Holes and lights</h2>
-    ${cfg.holes.map((h) => `<div style="margin-bottom:14px"><h3>Hole ${h.number}</h3>
-      <div class="hole-cfg"><input data-hole-name="${h.number}" value="${esc(h.name)}" placeholder="Name">
+  <div class="card"><h2>Flags and lights</h2>
+    <p class="small muted">Each of the four cups has a flag color. Name is what gets announced; par is for a hole that ends at this flag.</p>
+    ${cfg.holes.map((h) => `<div style="margin-bottom:14px"><h3>Flag ${h.number}</h3>
+      <div class="hole-cfg3"><select data-hole-color="${h.number}">${["red", "white", "yellow", "blue"].map((c) =>
+        `<option ${c === h.color ? "selected" : ""}>${c}</option>`).join("")}</select>
+      <input data-hole-name="${h.number}" value="${esc(h.name)}" placeholder="Name">
       <input data-hole-par="${h.number}" type="number" min="1" max="9" value="${h.par}" title="Par"></div>
       <div class="row" style="margin-top:8px"><select class="grow" data-hole-light="${h.number}">${opts(ents.lights, h.light, "— no light —")}</select>
       <button class="secondary small" data-test-light="${h.number}">Test</button></div></div>`).join("")}
-    ${chk("s-lights", cfg.lights_enabled, "Light up the hole being played")}
-    ${chk("s-idle", cfg.lights_off_when_idle, "Turn all hole lights off when no game is running")}
+    <h3>Distances between flags (meters)</h3>
+    <div class="dist-grid">${[["red", "white"], ["blue", "white"], ["white", "yellow"], ["blue", "yellow"],
+      ["red", "yellow"], ["blue", "red"]].map(([a, b]) => `<label>${flagC(a)}${a} ↔ ${flagC(b)}${b}
+      <input data-dist="${pairKey(a, b)}" type="number" step="0.1" min="0" value="${cfg.distances[pairKey(a, b)] ?? ""}"></label>`).join("")}</div>
+    <label>Show distances as</label><select id="s-units">${[["both", "Meters and feet"], ["metric", "Meters"], ["imperial", "Feet and inches"]]
+      .map(([v, l]) => `<option value="${v}" ${v === cfg.units ? "selected" : ""}>${l}</option>`).join("")}</select>
+    ${chk("s-lights", cfg.lights_enabled, "Light up the flag being played to")}
+    ${chk("s-idle", cfg.lights_off_when_idle, "Turn all flag lights off when no match is running")}
     ${chk("s-celebrate", cfg.celebrate, "Flash all lights when the game ends")}
   </div>
 
@@ -467,31 +616,35 @@ async function loadSettings() {
     <label>Speaker (media player)</label><select id="s-mp">${opts(ents.media_players, cfg.media_player)}</select>
     <label>Text-to-speech engine</label><select id="s-tts">${opts(ents.tts, cfg.tts_entity)}</select>
     <label>Language (optional, e.g. en-US)</label><input id="s-lang" value="${esc(cfg.tts_language)}">
-    <label>Turn announcement</label><input id="s-tpl" value="${esc(cfg.announce_template)}">
-    <label>Extra line when moving to a new hole (optional)</label><input id="s-tpl-hole" value="${esc(cfg.next_hole_template)}">
-    <label>End of game</label><input id="s-tpl-end" value="${esc(cfg.finish_template)}">
-    <p class="small muted">Placeholders: {player} {hole} {hole_name} {par} {step} {steps} {next_player} {course}.
-      End of game: {winner} {wins} {strokes} {to_par} {to_par_text}.</p>
+    <label>Start of each hole</label><input id="s-tpl" value="${esc(cfg.announce_template)}">
+    <label>After each hole (empty: say nothing)</label>
+    <input id="s-tpl-leg" value="${esc(cfg.leg_template)}">
+    <p class="small muted">{hole_result} {status}</p>
+    <label>Extra line before a new hole (optional)</label><input id="s-tpl-hole" value="${esc(cfg.next_hole_template)}">
+    <p class="small muted">{player} {from} {to} {distance} {from_color} {to_color} {par} {hole} {holes} {course}</p>
+    <label>Next match (tournament)</label><input id="s-tpl-match" value="${esc(cfg.match_template)}">
+    <label>Match result (tournament)</label><input id="s-tpl-mres" value="${esc(cfg.match_result_template)}">
+    <label>Champion (tournament)</label><input id="s-tpl-champ" value="${esc(cfg.champion_template)}">
+    <p class="small muted">{round} {a} {b} · {winner} {loser} {result} · {champion} {runner_up}</p>
+
     <button class="secondary small" id="test-voice">🔊 Test speaker</button>
   </div>
 
-  <div class="card"><h2>Courses</h2>
-    <p class="small muted">A course is the order the four holes are played in. Write it as hole numbers, e.g. 3,1,4,2.
-      The game repeats it for each lap.</p>
+  <div class="card"><h2>Rounds</h2>
+    <p class="small muted">A round is a list of holes, each from a start flag to a target flag. Write holes as
+      start-target, by flag number or color letter, e.g. <code>R-W, W-Y, Y-B, B-R</code>.
+      The 24 built-in rounds are every order of the four flags.</p>
     <div id="courses">${cfg.courses.map(courseRow).join("")}</div>
     <div class="row"><button class="secondary small" id="add-course">+ Add course</button></div>
   </div>
 
   <div class="card"><h2>General</h2>
     <div class="row">
-      <div class="grow"><label>Default course</label><select id="s-dcourse">${cfg.courses.map((c) =>
+      <div class="grow"><label>Default round</label><select id="s-dcourse">
+        <option value="progressive" ${cfg.default_course === "progressive" ? "selected" : ""}>📈 Longer each round</option>
+        <option value="random" ${cfg.default_course === "random" ? "selected" : ""}>🎲 Random</option>${cfg.courses.map((c) =>
         `<option value="${esc(c.id)}" ${c.id === cfg.default_course ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
-      <div class="grow"><label>Default laps</label><input id="s-dlaps" type="number" min="1" max="9" value="${cfg.default_laps}"></div>
-    </div>
-    <div class="row">
-      <div class="grow"><label>Default turn order</label><select id="s-dorder">
-        ${ORDER_LABELS.map(([v, l]) => `<option value="${v}" ${v === cfg.default_order ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="grow"><label>Most putts on one hole</label><input id="s-max" type="number" min="1" max="12" value="${cfg.max_strokes}"></div>
+      <div class="grow"><label>Putt limit per hole (then pick up)</label><input id="s-max" type="number" min="1" max="12" value="${cfg.max_strokes}"></div>
     </div>
     <label>Guest link for the QR code (leave empty to detect)</label>
     <input id="s-url" placeholder="http://192.168.1.20:8099/" value="${esc(cfg.public_url)}">
@@ -502,11 +655,11 @@ async function loadSettings() {
 
   el.querySelectorAll("[data-test-light]").forEach((b) => b.addEventListener("click", async () => {
     await saveSettings(true);
-    act("api/admin/test_light", { hole: +b.dataset.testLight }, `Hole ${b.dataset.testLight} light on`);
+    act("api/admin/test_light", { hole: +b.dataset.testLight }, `Flag ${b.dataset.testLight} light on`);
   }));
   $("#test-voice").onclick = async () => { await saveSettings(true); act("api/admin/test_voice", {}, "Sent to speaker"); };
   $("#add-course").onclick = () => $("#courses").insertAdjacentHTML("beforeend",
-    courseRow({ id: "", name: "", holes: [] }));
+    courseRow({ id: "", name: "", legs: [] }));
   $("#courses").addEventListener("click", (e) => {
     if (e.target.dataset.delCourse !== undefined) e.target.closest(".course-row").remove();
   });
@@ -514,10 +667,22 @@ async function loadSettings() {
   $("#clear-stats").onclick = (e) => confirmTwice(e.target) && act("api/admin/clear_stats", {}, "Stats cleared");
 }
 
+const COLOR_LETTER = { red: "R", white: "W", yellow: "Y", blue: "B" };
+const legText = (legs) => legs.map(([a, b]) =>
+  `${COLOR_LETTER[holeOf(a).color] || a}-${COLOR_LETTER[holeOf(b).color] || b}`).join(", ");
+
+function parseLegs(text) {
+  const byLetter = {};
+  for (const h of S.settings.holes) byLetter[COLOR_LETTER[h.color]] = h.number;
+  const tok = (x) => (/^\d$/.test(x) ? +x : byLetter[x.toUpperCase()[0]]);
+  return text.split(/[,;]+/).map((leg) => leg.trim().split(/\s*(?:-|>|→|\s)\s*/).filter(Boolean).map(tok))
+    .filter((l) => l.length === 2 && l.every((n) => n >= 1 && n <= 4));
+}
+
 function courseRow(c) {
   return `<div class="course-row" data-course-id="${esc(c.id)}">
-    <input data-c-name value="${esc(c.name)}" placeholder="Course name">
-    <input data-c-holes value="${esc(c.holes.join(","))}" placeholder="1,2,3,4" inputmode="numeric">
+    <input data-c-name value="${esc(c.name)}" placeholder="Round name">
+    <input data-c-legs value="${esc(legText(c.legs || []))}" placeholder="R-W, W-Y, Y-B, B-R">
     <button class="danger small" data-del-course>✕</button></div>`;
 }
 
@@ -525,6 +690,7 @@ async function saveSettings(quiet) {
   const v = (id) => $(id).value;
   const holes = [1, 2, 3, 4].map((n) => ({
     number: n,
+    color: $(`[data-hole-color="${n}"]`).value,
     name: $(`[data-hole-name="${n}"]`).value,
     par: +$(`[data-hole-par="${n}"]`).value,
     light: $(`[data-hole-light="${n}"]`).value,
@@ -532,8 +698,8 @@ async function saveSettings(quiet) {
   const courses = [...document.querySelectorAll(".course-row")].map((row, i) => ({
     id: row.dataset.courseId || `custom${Date.now().toString(36)}${i}`,
     name: $("[data-c-name]", row).value.trim(),
-    holes: $("[data-c-holes]", row).value.split(/[^0-9]+/).filter(Boolean).map(Number),
-  })).filter((c) => c.holes.length);
+    legs: parseLegs($("[data-c-legs]", row).value),
+  })).filter((c) => c.legs.length);
   const data = {
     holes, courses,
     lights_enabled: $("#s-lights").checked,
@@ -541,8 +707,11 @@ async function saveSettings(quiet) {
     celebrate: $("#s-celebrate").checked,
     announce_enabled: $("#s-announce").checked,
     media_player: v("#s-mp"), tts_entity: v("#s-tts"), tts_language: v("#s-lang").trim(),
-    announce_template: v("#s-tpl"), next_hole_template: v("#s-tpl-hole"), finish_template: v("#s-tpl-end"),
-    default_course: v("#s-dcourse"), default_laps: +v("#s-dlaps"), default_order: v("#s-dorder"),
+    announce_template: v("#s-tpl"), next_hole_template: v("#s-tpl-hole"), leg_template: v("#s-tpl-leg"),
+    distances: Object.fromEntries([...document.querySelectorAll("[data-dist]")].map((i) => [i.dataset.dist, +i.value])),
+    units: v("#s-units"),
+    match_template: v("#s-tpl-match"), match_result_template: v("#s-tpl-mres"), champion_template: v("#s-tpl-champ"),
+    default_course: v("#s-dcourse"),
     max_strokes: +v("#s-max"), public_url: v("#s-url").trim(),
   };
   const r = await act("api/admin/settings", data, quiet ? null : "Settings saved");

@@ -143,3 +143,93 @@ body.tvmode { padding-bottom: 0; font-size: 1.5rem; }
 .tv .now .who { font-size: 4rem; }
 .tv .now .where { font-size: 2.2rem; }
 .tv .qr img { width: 220px; height: 220px; }
+
+.flag { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin: 0 4px 0 2px;
+  vertical-align: -1px; border: 1px solid rgba(0, 0, 0, .35); }
+.now .where .flag { width: 18px; height: 18px; vertical-align: -2px; }
+.dist { font-size: 1.05rem; font-weight: 700; margin-top: 4px; }
+.chip .flag { width: 10px; height: 10px; margin: 0 1px; }
+.hole-cfg3 { display: grid; grid-template-columns: 100px 1fr 70px; gap: 8px; }
+.dist-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.match-head { text-align: center; }
+.match-head .label { text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; color: var(--accent); font-weight: 800; }
+.vs { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; margin: 6px 0; font-size: 1.2rem; font-weight: 700; }
+.vs span:first-child { text-align: right; }
+.vs span:last-child { text-align: left; }
+.vs b { font-size: 1.6rem; background: var(--panel2); padding: 2px 12px; border-radius: 10px; }
+
+.bracket { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 6px; }
+.b-round { display: flex; flex-direction: column; min-width: 140px; flex: 1; }
+.b-title { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; font-weight: 700; }
+.b-matches { display: flex; flex-direction: column; justify-content: space-around; flex: 1; gap: 8px; }
+.b-match { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; }
+.b-match.cur { border: 2px solid var(--accent); }
+.b-p { padding: 2px 0; font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b-p.win { color: var(--accent); font-weight: 800; }
+.b-p.lose { color: var(--muted); text-decoration: line-through; }
+.b-p.me { text-decoration-color: var(--bad); }
+.b-p.me:not(.lose) { font-style: italic; }
+.b-res { font-size: .75rem; color: var(--muted); }
+.b-p.empty { color: var(--muted); font-style: italic; }
+
+/* Ryder Cup style match board */
+.rc { text-align: center; }
+.rc .label { text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; color: var(--accent); font-weight: 800; margin-bottom: 8px; }
+.rc-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: stretch; gap: 0; border-radius: 10px; overflow: hidden; }
+.rc-name { color: #fff; font-weight: 800; font-size: 1.15rem; padding: 10px 12px; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; letter-spacing: .03em; }
+.rc-name.right { text-align: right; }
+.rc-status { color: #fff; font-weight: 900; font-size: 1.35rem; padding: 8px 14px; min-width: 84px;
+  display: flex; align-items: center; justify-content: center; border-left: 3px solid #fff; border-right: 3px solid #fff; }
+.rc-sub { margin-top: 6px; font-weight: 700; font-size: .85rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.rc-sub.dormie { color: var(--accent); }
+.rc-strip { display: flex; gap: 4px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+.rc-col { width: 38px; }
+.rc-leg { font-size: .7rem; color: var(--muted); line-height: 1.3; }
+.rc-leg .flag { width: 8px; height: 8px; margin: 0 1px; }
+.rc-cell { height: 30px; border-radius: 6px; color: #fff; font-weight: 800; display: flex; align-items: center;
+  justify-content: center; font-size: .9rem; margin-top: 3px; }
+.rc-cell.empty { background: transparent; border: 1px dashed var(--line); }
+.tv .rc-name { font-size: 2rem; }
+.tv .rc-status { font-size: 2.4rem; min-width: 150px; }
+.tv .rc-col { width: 60px; }
+.tv .rc-cell { height: 46px; font-size: 1.3rem; }
+
+/* Putt by putt */
+.side-pill { display: inline-block; padding: 2px 18px; border-radius: 12px; color: #fff; }
+.putt-no { font-weight: 800; color: var(--accent); margin: 4px 0 6px; }
+.putt-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.putt-btns button { font-size: 1.5rem; padding: 26px 0; border-radius: 18px; display: flex; flex-direction: column; align-items: center; }
+.putt-btns small { font-size: .8rem; font-weight: 600; opacity: .8; }
+.putt-btns .holed { background: var(--btn); }
+.putt-btns .missed { background: #e5e7eb; color: #111827; }
+.leg-putts { margin-top: 12px; display: grid; gap: 6px; }
+.lp-row { display: grid; grid-template-columns: 110px 1fr 70px; align-items: center; gap: 8px; text-align: left; }
+.lp-name { color: #fff; font-weight: 700; padding: 3px 8px; border-radius: 6px; font-size: .85rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 110px; }
+.lp-dots { display: flex; gap: 4px; flex-wrap: wrap; }
+.pdot { width: 14px; height: 14px; border-radius: 50%; background: #e5e7eb; }
+.pdot.in { background: var(--btn); box-shadow: 0 0 0 2px #fff; }
+.lp-state { font-size: .8rem; color: var(--good); font-weight: 700; }
+.sc { display: inline-block; min-width: 24px; padding: 2px 4px; border-radius: 6px; font-weight: 700; }
+tr.out td { color: var(--muted); }
+td.champ { color: var(--accent); font-weight: 800; }
+td.num, th.num { white-space: nowrap; }
+.champ { color: var(--accent); font-weight: 800; }
+
+/* Both players enter their putts */
+.who-two { display: flex; gap: 10px; justify-content: center; align-items: center; flex-wrap: wrap;
+  font-size: 1.6rem; font-weight: 800; margin: 6px 0; }
+.amp { color: var(--muted); font-size: 1.2rem; }
+.entered-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
+.ent { font-size: .85rem; padding: 3px 10px; border-radius: 999px; background: var(--panel2); color: var(--muted); }
+.ent.yes { background: #14532d; color: var(--good); font-weight: 700; }
+.entries { display: grid; gap: 12px; }
+.entry { border: 2px solid; border-radius: 14px; overflow: hidden; }
+.entry-head { color: #fff; font-weight: 800; padding: 8px 12px; display: flex; justify-content: space-between;
+  align-items: center; font-size: 1.1rem; }
+.entry-head span { font-weight: 600; font-size: .8rem; opacity: .9; }
+.entry .strokes { padding: 0 10px; }
+.entry .concede { display: block; width: calc(100% - 20px); margin: 10px; background: transparent;
+  color: var(--text); border: 1px dashed var(--muted); font-weight: 600; }
+.entry-open { width: 100%; text-align: left; }
