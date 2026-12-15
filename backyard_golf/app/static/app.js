@@ -15,14 +15,32 @@ let lastTurnKey = "";
 let settingsLoaded = false;
 
 // ------------------------------------------------------------------ network
+// The join code arrives in the QR link (?code=…). Keep it for this tab only.
+(function takeJoinCode() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("code")) {
+    sessionStorage.setItem("bg_code", q.get("code"));
+    q.delete("code");
+    const rest = q.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+  }
+})();
+
 async function api(path, data, opts = {}) {
+  const headers = { "Content-Type": "application/json", "X-Admin-Pin": pin };
+  if (me?.token) headers["X-Session"] = me.token;
   const res = await fetch(path, {
     method: data === undefined && !opts.post ? "GET" : "POST",
-    headers: { "Content-Type": "application/json", "X-Admin-Pin": pin },
+    headers,
     body: data === undefined ? undefined : JSON.stringify(data),
   });
   let body = {};
   try { body = await res.json(); } catch (e) { /* not json */ }
+  if (body.session === "expired" && me) {
+    me = { name: me.name };
+    localStorage.setItem("bg_player", JSON.stringify(me));
+    render();
+  }
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
   return body;
 }
@@ -103,7 +121,13 @@ function qrBlock() {
   if (!url) {
     return `<p class="muted small">Set the guest link in Host → General so a QR code can be shown.</p>`;
   }
-  return `<div class="qr"><img alt="QR code" src="qr.svg?data=${encodeURIComponent(url)}">
+  // The QR code holds today's join code: joined phones and the host can show it.
+  const auth = me?.token ? `s=${encodeURIComponent(me.token)}` : pin ? `pin=${encodeURIComponent(pin)}` : "";
+  if (!me?.token && !isAdmin) {
+    return `<div class="qr"><div><b>Join from your phone</b>
+      <div class="muted small">Scan the QR code by the green, or ask a player to show theirs.</div></div></div>`;
+  }
+  return `<div class="qr"><img alt="QR code" src="qr.svg?${auth}&v=${Math.floor(S.code_expires)}">
     <div><b>Join from your phone</b><div class="url muted small">${esc(url)}</div></div></div>`;
 }
 
@@ -144,17 +168,25 @@ const sideColor = (id) => {
   return id === ps[0]?.id ? SIDE[0] : id === ps[1]?.id ? SIDE[1] : "#4b5563";
 };
 
+// Players in putting order: whoever has the honor first.
+function honorOrder(cur) {
+  const ps = game().players;
+  if (!cur.order) return ps;
+  return cur.order.map((id) => ps.find((p) => p.id === id)).filter(Boolean);
+}
+
 function nowCard(cur, big = false) {
   const g = game();
   const mine = !big && me && g.players.some((p) => p.id === me.id);
   return `<div class="card now ${mine ? "mine" : ""}">
     ${mine ? `<div class="yourturn">You're up!</div>` : `<div class="label">Now playing</div>`}
-    <div class="who-two">${g.players.map((p) =>
+    <div class="who-two">${honorOrder(cur).map((p) =>
       `<span class="side-pill" style="background:${sideColor(p.id)}">${esc(p.name)}</span>`).join(`<span class="amp">&amp;</span>`)}</div>
+    ${cur.honor ? `<div class="honor">⛳ <b>${esc(cur.honor)}</b> has the honor and putts first${cur.coin_toss && cur.step === 0 ? " (coin toss)" : ""}</div>` : ""}
     <div class="where">${legHtml(cur.from_hole, cur.hole)}</div>
     ${distanceText(cur.from_hole, cur.hole) ? `<div class="dist">${distanceText(cur.from_hole, cur.hole)}</div>` : ""}
     <div class="muted small">Hole ${cur.step + 1} of ${cur.steps}${cur.step >= cur.regulation ? " · sudden death" : ""}</div>
-    <div class="entered-row">${g.players.map((p) => `<span class="ent ${cur.entered[p.id] ? "yes" : ""}">
+    <div class="entered-row">${honorOrder(cur).map((p) => `<span class="ent ${cur.entered[p.id] ? "yes" : ""}">
       ${esc(p.name)}: ${cur.entered[p.id] ? "✓ entered" : "putting…"}</span>`).join("")}</div>
   </div>`;
 }
@@ -182,7 +214,7 @@ let openEntry = new Set();
 function entryCard(cur, all = false) {
   const g = game();
   const mineIn = me && g.players.some((p) => p.id === me.id);
-  const panels = g.players.map((p) =>
+  const panels = honorOrder(cur).map((p) =>
     entryPanel(p, cur, all || openEntry.has(p.id) || (mineIn && p.id === me.id))).join("");
   return `<div class="card"><div class="entries">${panels}</div>
     <div class="row" style="margin-top:12px">
@@ -287,6 +319,13 @@ function renderPlay() {
   const p = myPlayer();
   let html = "";
 
+  if (t && !me?.token) {
+    html += `<div class="card"><h2>Join or rejoin</h2>
+      <p class="small muted">Already in the tournament? Type the same name to pick up where you left off.</p>
+      <div class="row"><input id="join-name" class="grow" maxlength="20" placeholder="Your name"
+        autocomplete="nickname" value="${esc(me?.name || "")}">
+      <button id="join-btn">Join</button></div></div>`;
+  }
   if (t && t.status === "playing") {
     html += matchHeader();
     html += myTournamentStatus();
@@ -302,7 +341,7 @@ function renderPlay() {
     html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
     html += `<div class="card"><h2>Standings</h2>${standingsTable()}</div>`;
   } else {
-    if (!p) {
+    if (!p || !me?.token) {
       html += `<div class="card"><h2>Join the tournament</h2>
         <div class="row"><input id="join-name" class="grow" maxlength="20" placeholder="Your name"
           autocomplete="nickname" value="${esc(me?.name || "")}">
@@ -421,17 +460,18 @@ function renderTV() {
 async function join() {
   const name = $("#join-name").value.trim();
   if (!name) return toast("Please enter your name", true);
-  const r = await act("api/join", { name });
+  const r = await act("api/join", { name, code: sessionStorage.getItem("bg_code") || "" });
   if (r) {
     me = { id: r.player_id, token: r.token, name: r.name };
     localStorage.setItem("bg_player", JSON.stringify(me));
-    toast(`Welcome, ${r.name}!`);
+    toast(r.rejoined ? `Welcome back, ${r.name}!` : `Welcome, ${r.name}!`);
+    render();
   }
 }
 
 async function leave() {
   if (!me) return;
-  await act("api/leave", { player_id: me.id, token: me.token }, "You left the game");
+  await act("api/leave", {}, "You left the game");
   me = { name: me.name };
   localStorage.setItem("bg_player", JSON.stringify(me));
 }
@@ -530,6 +570,10 @@ function renderHostGame() {
   }
 
   if (t) html += `<div class="card"><h2>Bracket</h2>${bracket()}</div>`;
+  html += `<div class="card"><h2>Join code</h2><div id="join-code" class="muted">…</div>
+    <div class="row" style="margin-top:8px"><button class="secondary small" id="new-code">New code now</button></div>
+    <p class="small muted">Guests need the code in the QR link to join. It changes by itself every 24 hours, and a
+      phone's session lasts 24 hours.</p></div>`;
   const lobbyOpen = !t;
   html += `<div class="card"><h2>Players</h2>${playerList(lobbyPlayers(), !tourRunning())}
     ${lobbyOpen ? `<div class="row" style="margin-top:10px">
@@ -547,6 +591,8 @@ function renderHostGame() {
     act(`api/admin/game/${a}`);
   }));
   bindEntry(el);
+  showJoinCode(false);
+  $("#new-code", el)?.addEventListener("click", (e) => confirmTwice(e.target) && showJoinCode(true));
   el.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", () => {
     if (confirmTwice(b)) act("api/admin/remove_player", { player_id: b.dataset.remove });
   }));
@@ -556,6 +602,18 @@ function renderHostGame() {
   };
   $("#add-btn", el)?.addEventListener("click", add);
   $("#add-name", el)?.addEventListener("keydown", (e) => e.key === "Enter" && add());
+}
+
+let joinCodeCache = null;
+async function showJoinCode(fresh) {
+  if (fresh || !joinCodeCache || joinCodeCache.expires * 1000 < Date.now()) {
+    try { joinCodeCache = await api("api/admin/join_code", { new: fresh }); } catch (e) { return; }
+    if (fresh) toast("New join code. Old QR codes no longer work.");
+  }
+  const el = $("#join-code");
+  if (el) el.innerHTML = `<b style="font-size:1.4rem;letter-spacing:.15em;color:var(--text)">${esc(joinCodeCache.code)}</b>
+    · valid until ${new Date(joinCodeCache.expires * 1000).toLocaleString()}
+    <div class="small" style="word-break:break-all">${esc(joinCodeCache.link)}</div>`;
 }
 
 // Two taps instead of confirm() dialogs, which some kiosk browsers block.
@@ -621,7 +679,9 @@ async function loadSettings() {
     <input id="s-tpl-leg" value="${esc(cfg.leg_template)}">
     <p class="small muted">{hole_result} {status}</p>
     <label>Extra line before a new hole (optional)</label><input id="s-tpl-hole" value="${esc(cfg.next_hole_template)}">
-    <p class="small muted">{player} {from} {to} {distance} {from_color} {to_color} {par} {hole} {holes} {course}</p>
+    <label>Honor, first hole (empty: say nothing)</label><input id="s-tpl-toss" value="${esc(cfg.toss_template)}">
+    <label>Honor, later holes (empty: say nothing)</label><input id="s-tpl-honor" value="${esc(cfg.honor_template)}">
+    <p class="small muted">{player} {honor} {from} {to} {distance} {from_color} {to_color} {par} {hole} {holes} {course}</p>
     <label>Next match (tournament)</label><input id="s-tpl-match" value="${esc(cfg.match_template)}">
     <label>Match result (tournament)</label><input id="s-tpl-mres" value="${esc(cfg.match_result_template)}">
     <label>Champion (tournament)</label><input id="s-tpl-champ" value="${esc(cfg.champion_template)}">
@@ -646,8 +706,15 @@ async function loadSettings() {
         `<option value="${esc(c.id)}" ${c.id === cfg.default_course ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
       <div class="grow"><label>Putt limit per hole (then pick up)</label><input id="s-max" type="number" min="1" max="12" value="${cfg.max_strokes}"></div>
     </div>
-    <label>Guest link for the QR code (leave empty to detect)</label>
-    <input id="s-url" placeholder="http://192.168.1.20:8099/" value="${esc(cfg.public_url)}">
+    <label>Guest link in the QR code</label>
+    <select id="s-glink">
+      <option value="external" ${cfg.guest_link === "external" ? "selected" : ""}>Home Assistant's public address + path</option>
+      <option value="local" ${cfg.guest_link === "local" ? "selected" : ""}>Local network address (http://pi:8099/)</option></select>
+    <label>Path on the public address</label>
+    <input id="s-path" value="${esc(cfg.public_path)}" placeholder="golftournament">
+    <label>Or a custom link (overrides the above)</label>
+    <input id="s-url" placeholder="https://golf.example.com/" value="${esc(cfg.public_url)}">
+    <p class="small muted">Now: ${esc(S.join_url || "not detected")}</p>
   </div>
 
   <div class="card"><button class="big" id="save-settings">Save settings</button>
@@ -707,12 +774,13 @@ async function saveSettings(quiet) {
     celebrate: $("#s-celebrate").checked,
     announce_enabled: $("#s-announce").checked,
     media_player: v("#s-mp"), tts_entity: v("#s-tts"), tts_language: v("#s-lang").trim(),
-    announce_template: v("#s-tpl"), next_hole_template: v("#s-tpl-hole"), leg_template: v("#s-tpl-leg"),
+    announce_template: v("#s-tpl"), next_hole_template: v("#s-tpl-hole"), toss_template: v("#s-tpl-toss"), honor_template: v("#s-tpl-honor"), leg_template: v("#s-tpl-leg"),
     distances: Object.fromEntries([...document.querySelectorAll("[data-dist]")].map((i) => [i.dataset.dist, +i.value])),
     units: v("#s-units"),
     match_template: v("#s-tpl-match"), match_result_template: v("#s-tpl-mres"), champion_template: v("#s-tpl-champ"),
     default_course: v("#s-dcourse"),
     max_strokes: +v("#s-max"), public_url: v("#s-url").trim(),
+    guest_link: v("#s-glink"), public_path: v("#s-path").trim(),
   };
   const r = await act("api/admin/settings", data, quiet ? null : "Settings saved");
   if (r && !quiet) loadSettings();

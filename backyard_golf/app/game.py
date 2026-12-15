@@ -171,6 +171,10 @@ class Game:
         self.s["turn_order"] = [p["id"] for p in self.s["players"]]
         self.s["status"] = PLAYING
         self.s["leg_winner"] = []
+        # Honor: a coin toss decides who putts first on the first hole; after
+        # that whoever won the last decided hole keeps it (halves change nothing).
+        self.s["honor"] = (secrets.choice([p["id"] for p in self.s["players"]])
+                           if match else None)
         self._new_leg()
         self.s["started_at"] = time.time()
         self.s["finished_at"] = None
@@ -188,9 +192,15 @@ class Game:
         if leg:
             # Both players putt the leg; each enters their own count.
             ids = [p["id"] for p in self.s["players"]]
+            honor = self.s.get("honor") or ids[0]
+            ids.sort(key=lambda i: i != honor)
             pid = None
             name = " and ".join(self.player(i)["name"] for i in ids)
             extra = {
+                "honor_id": honor,
+                "honor": self.player(honor)["name"],
+                "coin_toss": self.honor_from_toss(),
+                "order": ids,
                 "entered": {i: leg["entered"][i] is not None for i in ids},
                 "first_putt": all(v is None for v in leg["entered"].values()),
                 "max_putts": self.s.get("max_putts", 6),
@@ -296,6 +306,8 @@ class Game:
         while len(lw) <= step:
             lw.append(None)
         lw[step] = {"winner": winner, "conceded_by": conceded_by}
+        if winner:
+            self.s["honor"] = winner
         self.s["turn"] = len(self.s["turn_order"])
         return [Event("leg", {"step": step, "winner": winner, "conceded_by": conceded_by})] \
             + self._settle()
@@ -363,6 +375,10 @@ class Game:
             if lw and lw["winner"] in won:
                 won[lw["winner"]] += 1
         return won
+
+    def honor_from_toss(self) -> bool:
+        """True while the honor still comes from the coin toss (no hole won yet)."""
+        return not any(lw and lw.get("winner") for lw in self.s.get("leg_winner", []))
 
     def legs_done(self) -> int:
         return sum(1 for lw in self.s.get("leg_winner", []) if lw)

@@ -84,22 +84,26 @@ Play and Leaderboard tabs links there. If the detected address is wrong, set
    bracket.
 3. Matches are played one at a time. Each match is announced ("Next match,
    semi-final: Anna versus Ben"). Each hole's target flag lights up and the
-   first putter is announced with the hole and its distance.
-4. **Entering putts.** Both players putt the hole. Then each one taps their
+   hole is announced with its distance.
+4. **Honor.** The player with the honor putts first. On the first hole a coin
+   toss decides it ("Ann wins the coin toss and has the honor."). After that
+   whoever won the last hole has the honor; a halved hole doesn't change it.
+   The page shows who has the honor and lists them first.
+5. **Entering putts.** Both players putt the hole. Then each one taps their
    number of putts on their own phone; the other player's count stays hidden
    until both are in, and a count can be changed until then. Anyone else can
    open **Enter putts for …** on their phone, and the host sees both panels.
    **Concede hole** gives the hole to the opponent right away. After each hole
    the result and match status are announced ("Cat wins the hole. Cat 2 up,
    dormie.").
-5. **Match play**: the fewer putts wins the hole and the most holes wins the
+6. **Match play**: the fewer putts wins the hole and the most holes wins the
    match. A match ends early once it's decided (e.g. "3&1"). If it's all
    square after four holes, it goes to sudden death on the next hole.
    The match is shown Ryder Cup style: the first putter plays in blue, the
    other in red, the status sits between them in the leader's color (`2 UP`,
    `AS` for all square, `DORMIE` when a player leads by as many holes as are
    left), and a strip shows the status after every hole.
-6. The winner moves on and the loser is out. The final decides the champion,
+7. The winner moves on and the loser is out. The final decides the champion,
    who gets announced while all the lights flash.
 
 **How hard is each round?** Every round leaves out two opposite holes, so with
@@ -123,6 +127,45 @@ match.
 Open `http://<pi-address>:8099/#tv` on a TV or tablet for a big-screen view
 with the QR code, the current player and the scorecard.
 
+## Guests from the internet: `https://<your-ha>/golftournament/`
+
+If your Home Assistant is reachable from the internet (for example
+`https://xxx.domain.yyy`), guests can join at
+`https://xxx.domain.yyy/golftournament/` and the QR code uses that link instead
+of a local IP address. A small companion integration in this repository serves
+that path and forwards it to the add-on.
+
+1. Copy `custom_components/backyard_golf_public` into your Home Assistant
+   `/config/custom_components/` folder (or add this repository in HACS as a
+   custom repository of type *Integration*).
+2. Add to `configuration.yaml`:
+
+   ```yaml
+   backyard_golf_public:
+     # path: golftournament   # optional, the default
+   ```
+
+3. Restart Home Assistant.
+4. In the add-on options, set a **Host PIN**. From the internet the Host tab
+   always asks for it; without a PIN it only works from the sidebar or your
+   home network.
+
+The add-on reads the external URL from **Settings → System → Network**. In the
+**Host** tab, *Guest link* picks between that public link and the local
+address, and *Public path* must match `path` above.
+
+What is exposed, and how it is protected:
+
+- Only the golf page is public. It never sees your Home Assistant login or
+  cookies; the integration strips them before forwarding.
+- Joining needs the join code in the QR code. The code changes every 24 hours
+  (or now, with **New code now** in the Host tab), so old QR photos stop
+  working.
+- Each phone gets a session that expires after 24 hours. Only joined phones
+  can enter putts or concede, and only for themselves.
+- Hosting from outside needs the Host PIN.
+- Anyone with the link can still watch the leaderboard.
+
 ## Home Assistant entities
 
 The add-on writes these entities and refreshes them every minute (they
@@ -131,7 +174,7 @@ reappear within a minute after Home Assistant restarts):
 | Entity | State | Useful attributes |
 | --- | --- | --- |
 | `sensor.backyard_golf_status` | `lobby`, `playing`, `finished` | `mode`, `players`, `join_url` |
-| `sensor.backyard_golf_current_player` | e.g. `Cat and Ann`, or `none` | `entered` (who has entered putts for this hole) |
+| `sensor.backyard_golf_current_player` | e.g. `Cat and Ann`, or `none` | `honor` (who putts first), `entered` (who has entered putts for this hole) |
 | `sensor.backyard_golf_current_flag` | target flag number (0 when idle) | `flag_name`, `flag_color`, `from_flag`, `from_name`, `from_color`, `distance_m`, `par` |
 | `sensor.backyard_golf_current_hole` | e.g. `White → Yellow` | `number`, `of`, `distance_m`, `from_color`, `to_color` |
 | `sensor.backyard_golf_match` | e.g. `Anna vs Ben` | `round`, `score` (`2 up`), `leader` |

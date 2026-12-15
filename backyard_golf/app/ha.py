@@ -84,6 +84,15 @@ class HomeAssistant:
             items.sort(key=lambda i: i["name"].lower())
         return out
 
+    async def external_url(self) -> str:
+        """Home Assistant's public address (Settings → System → Network)."""
+        try:
+            cfg = await self._req("GET", "/config") or {}
+        except (HAError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOG.debug("Could not read config: %s", err)
+            return ""
+        return str(cfg.get("external_url") or "")
+
     # --------------------------------------------------------------- writing
     async def call(self, domain: str, service: str, data: dict[str, Any]) -> None:
         await self._req("POST", f"/services/{domain}/{service}", data)

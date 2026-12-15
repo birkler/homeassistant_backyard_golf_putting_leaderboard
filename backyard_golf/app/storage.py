@@ -73,12 +73,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tts_language": "",
     "announce_template": "{player}, from {from} to {to}, {distance}.",
     "next_hole_template": "",
+    "honor_template": "{honor} has the honor.",
+    "toss_template": "{honor} wins the coin toss and has the honor.",
     "leg_template": "{hole_result}. {status}.",
     "match_template": "Next match, {round}: {a} versus {b}.",
     "match_result_template": "{winner} wins the {round} against {loser}, {result}.",
     "champion_template": "{champion} is the champion! Congratulations!",
     "distances": dict(DEFAULT_DISTANCES),
     "units": "both",  # metric, imperial or both
+    "guest_link": "external",  # external (HA public URL + public_path) or local
+    "public_path": "golftournament",
     "public_url": "",
 }
 
@@ -137,6 +141,9 @@ class Store:
                 except (TypeError, ValueError):
                     pass
         merged["distances"] = {**DEFAULT_DISTANCES, **dist}
+        if merged["guest_link"] not in ("external", "local"):
+            merged["guest_link"] = "external"
+        merged["public_path"] = str(merged["public_path"] or "golftournament").strip("/")[:40]
         if merged["units"] not in ("metric", "imperial", "both"):
             merged["units"] = "both"
         for h in merged["holes"]:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
+import secrets
 import logging
 import os
 import time
@@ -15,6 +17,7 @@ import segno
 from aiohttp import WSMsgType, web
 
 from .game import Event, Game, GameError
+from .access import Access
 from .ha import HAError, HomeAssistant
 from .render import render_bracket, render_lobby
 from .storage import Store
@@ -43,6 +46,7 @@ def fill(template: str, **values: Any) -> str:
 class Server:
     def __init__(self, data_dir: str, options: dict[str, Any]) -> None:
         self.store = Store(data_dir)
+        self.access = Access(data_dir)
         self.options = options
         self.ha = HomeAssistant()
         saved = self.store.load_game()
@@ -78,13 +82,25 @@ class Server:
         await self.ha.close()
 
     async def _discover_join_url(self) -> None:
-        if self.store.settings.get("public_url"):
-            self.join_url = self.store.settings["public_url"]
+        """The link guests open: custom, Home Assistant's public URL, or the LAN address."""
+        s = self.store.settings
+        if s.get("public_url"):
+            self.join_url = s["public_url"].rstrip("/") + "/"
             return
+        if s.get("guest_link") == "external":
+            ext = await self.ha.external_url()
+            if ext:
+                path = "/" + str(s.get("public_path") or "golftournament").strip("/")
+                self.join_url = ext.rstrip("/") + path + "/"
+                return
         ips = await self.ha.host_ips()
         port = await self.ha.host_port() or int(os.environ.get("HOST_PORT") or 8099)
         if ips:
             self.join_url = f"http://{ips[0]}:{port}/"
+
+    def qr_link(self) -> str:
+        base = self.join_url or "http://homeassistant.local:8099/"
+        return f"{base}?code={self.access.current_code()}"
 
     # ---------------------------------------------------------------- state
     def course_for(self, round_index: int, total_rounds: int) -> tuple[dict[str, Any], int]:
@@ -133,6 +149,7 @@ class Server:
             "ha_connected": self.ha.enabled,
             "ha_error": self.ha_error,
             "pin_required": bool(self.options.get("admin_pin")),
+            "code_expires": self.access.code_expires(),
         }
 
     async def broadcast(self) -> None:
@@ -217,10 +234,16 @@ class Server:
                 self.store.distance(cur["from_hole"], cur["hole"]), spoken=True),
             **{"from": start["name"], "from_color": start["color"]},
             course=(game.s["course"] or {}).get("name", ""),
+            honor=cur.get("honor", ""),
         )
         parts = []
         if include_next_hole and s.get("next_hole_template"):
             parts.append(fill(s["next_hole_template"], **values))
+        if cur.get("honor"):
+            first = cur["step"] == 0 and cur.get("coin_toss")
+            tpl = s.get("toss_template") if first else s.get("honor_template")
+            if tpl:
+                parts.append(fill(tpl, **values))
         parts.append(fill(s["announce_template"], **values))
         return " ".join(p for p in parts if p)
 
@@ -351,6 +374,7 @@ class Server:
             ("current_player", cur["player"] if cur else "none", {
                 "friendly_name": "Backyard Golf current player", "icon": "mdi:account",
                 "player_id": cur["player_id"] if cur else None,
+                "honor": cur.get("honor") if cur else None,
                 "entered": [(g.player(k) or {}).get("name")
                             for k, v in (cur.get("entered") or {}).items() if v] if cur else None,
             }),
@@ -421,12 +445,40 @@ class Server:
 
     # ------------------------------------------------------------- helpers
     def is_admin(self, request: web.Request) -> bool:
+        """Host controls: the sidebar panel always; elsewhere with the PIN.
+
+        Without a PIN only phones on the local network (no proxy in between)
+        can host, so the page is never hostable from the internet by default.
+        """
         if request.remote == INGRESS_IP and request.headers.get("X-Ingress-Path"):
             return True
         pin = str(self.options.get("admin_pin") or "")
-        if not pin:
-            return True
-        return request.headers.get("X-Admin-Pin", "") == pin
+        if pin:
+            given = request.headers.get("X-Admin-Pin") or request.query.get("pin") or ""
+            return secrets.compare_digest(given, pin)
+        return is_local(request)
+
+    def session_player(self, request: web.Request) -> str | None:
+        token = request.headers.get("X-Session") or request.query.get("s")
+        return self.access.player_for(token)
+
+    def require_player(self, request: web.Request) -> None:
+        if self.is_admin(request) or self.session_player(request):
+            return
+        raise web.HTTPUnauthorized(
+            text=json.dumps({"error": "Your session has expired. Scan the QR code to join "
+                                      "again.", "session": "expired"}),
+            content_type="application/json")
+
+
+def is_local(request: web.Request) -> bool:
+    """A direct request from a private network address (not through a proxy)."""
+    if request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP"):
+        return False
+    try:
+        return ipaddress.ip_address(request.remote or "").is_private
+    except ValueError:
+        return False
 
 
 def json_error(msg: str, status: int = 400) -> web.Response:
@@ -488,26 +540,39 @@ def build_app(server: Server) -> web.Application:
     @routes.post("/api/join")
     async def join(request: web.Request) -> web.Response:
         data = await body(request)
-        if server.tour_running():
-            raise GameError("The tournament has started. Join the next one!")
-        p = server.game.add_player(data.get("name", ""))
-        await server.changed()
-        return web.json_response({"player_id": p["id"], "token": p["token"], "name": p["name"]})
+        if not server.is_admin(request) and not server.access.code_ok(data.get("code")):
+            return json_error("Scan the QR code by the green to join. Codes change every "
+                              "24 hours.", 403)
+        name = " ".join(str(data.get("name") or "").split())
+        # Same name again (new phone, or the 24-hour session ran out): pick it back up.
+        existing = next((p for p in server.game.s["players"]
+                         if p["name"].lower() == name.lower()), None)
+        if existing:
+            p = existing
+        else:
+            if server.tour_running():
+                raise GameError("The tournament has started. Join the next one!")
+            p = server.game.add_player(name)
+            await server.changed()
+        token = server.access.new_session(p["id"])
+        return web.json_response({"player_id": p["id"], "token": token, "name": p["name"],
+                                  "rejoined": bool(existing)})
 
     @routes.post("/api/leave")
     async def leave(request: web.Request) -> web.Response:
-        data = await body(request)
-        p = server.game.player(str(data.get("player_id")))
-        if not p or p["token"] != data.get("token"):
+        pid = server.session_player(request)
+        if not pid:
             return json_error("Not your player", 403)
         if server.tour_running():
             raise GameError("You can't leave during the tournament")
-        await server.changed(server.game.remove_player(p["id"]))
+        server.access.drop_player(pid)
+        await server.changed(server.game.remove_player(pid))
         return web.json_response({"ok": True})
 
     @routes.post("/api/putts")
     async def putts(request: web.Request) -> web.Response:
         """A player's putt count for the current hole."""
+        server.require_player(request)
         data = await body(request)
         if not server.tour_running():
             raise GameError("No match in progress")
@@ -519,6 +584,7 @@ def build_app(server: Server) -> web.Application:
     @routes.post("/api/concede")
     async def concede(request: web.Request) -> web.Response:
         """``player_id`` concedes the current hole to the opponent."""
+        server.require_player(request)
         data = await body(request)
         if not server.tour_running():
             raise GameError("No match in progress")
@@ -528,6 +594,7 @@ def build_app(server: Server) -> web.Application:
 
     @routes.post("/api/announce")
     async def announce(request: web.Request) -> web.Response:
+        server.require_player(request)
         cur = server.active().current()
         if not cur:
             raise GameError("No game in progress")
@@ -546,11 +613,14 @@ def build_app(server: Server) -> web.Application:
 
     @routes.get("/qr.svg")
     async def qr(request: web.Request) -> web.Response:
-        data = request.query.get("data") or server.join_url or "http://homeassistant.local:8099/"
+        # The QR code holds the join code, so only joined phones and the host get it.
+        server.require_player(request)
+        data = server.qr_link()
         buf = io.BytesIO()
         segno.make(data[:300], error="m").save(buf, kind="svg", scale=8, dark="#0b2915",
                                                light="#ffffff", border=2)
-        return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
+        return web.Response(body=buf.getvalue(), content_type="image/svg+xml",
+                            headers={"Cache-Control": "no-store"})
 
     # --------------------------------------------------------------- admin
     def admin(handler: Callable[[web.Request, dict[str, Any]], Awaitable[web.Response]]):
@@ -590,6 +660,8 @@ def build_app(server: Server) -> web.Application:
         if action not in ("new", "reset", "shuffle"):
             raise GameError("No tournament in progress")
         server.tour = None
+        if action == "reset":
+            server.access.clear()
         if action == "shuffle":
             g.shuffle()
             events = []
@@ -649,7 +721,16 @@ def build_app(server: Server) -> web.Application:
     async def a_check(request: web.Request, d: dict[str, Any]) -> web.Response:
         return web.json_response({"ok": True})
 
+    async def a_join_code(request: web.Request, d: dict[str, Any]) -> web.Response:
+        if d.get("new"):
+            server.access.new_code()
+            await server.broadcast()
+        return web.json_response({"code": server.access.current_code(),
+                                  "expires": server.access.code_expires(),
+                                  "link": server.qr_link()})
+
     routes.post("/api/admin/check")(admin(a_check))
+    routes.post("/api/admin/join_code")(admin(a_join_code))
     routes.post("/api/admin/start")(admin(a_start))
     routes.post("/api/admin/add_player")(admin(a_add))
     routes.post("/api/admin/remove_player")(admin(a_remove))

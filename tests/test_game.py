@@ -274,3 +274,35 @@ def test_concede_hole():
     assert g.s["scores"][b][0] is None
     g.undo()
     assert g.s["step"] == 0 and g.current()["entered"][a]
+
+
+def test_join_code_and_sessions_expire_after_24h(tmp_path):
+    from app.access import Access
+    acc = Access(tmp_path)
+    t0 = acc.code_created
+    code = acc.current_code(t0 + 10)
+    assert acc.code_ok(code.lower(), t0 + 10)          # case doesn't matter
+    assert not acc.code_ok("WRONG1", t0 + 10)
+    token = acc.new_session("p1", now=t0)
+    assert acc.player_for(token, t0 + 23 * 3600) == "p1"
+    assert acc.player_for(token, t0 + 24 * 3600) is None  # session expired
+    assert not acc.code_ok(code, t0 + 24 * 3600 + 1)     # code rotated
+    assert Access(tmp_path).code == acc.code             # survives a restart
+
+
+def test_honor_coin_toss_then_last_hole_winner_keeps_it():
+    g, (a, b) = match("Ann", "Ben")
+    cur = g.current()
+    assert cur["honor_id"] in (a, b) and cur["coin_toss"]
+    assert cur["order"][0] == cur["honor_id"]
+    g.s["honor"] = a                       # pretend Ann won the toss
+    putt(g, 3, 2)                          # Ben wins hole 1
+    cur = g.current()
+    assert cur["honor_id"] == b and not cur["coin_toss"]
+    assert cur["player"] == "Ben and Ann"
+    putt(g, 2, 2)                          # halved: Ben keeps the honor
+    assert g.current()["honor_id"] == b
+    g.concede(b, g.current()["step"])      # Ben concedes, Ann wins
+    assert g.current()["honor_id"] == a
+    g.undo()
+    assert g.current()["honor_id"] == b

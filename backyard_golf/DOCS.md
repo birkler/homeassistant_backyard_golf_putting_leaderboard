@@ -8,9 +8,17 @@ draw the knockout tournament. Every match is match play: both players enter thei
 
 ## Options
 
-- **Host PIN**: needed for the Host tab on the guest page. Leave empty to let
-  anyone host. The sidebar panel never asks for it.
+- **Host PIN**: needed for the Host tab on the guest page. Without a PIN the
+  Host tab only works from your home network. The sidebar panel never asks
+  for it. Set one if guests join from the internet.
 - **Log level**: how much the add-on logs.
+
+## Joining
+
+The QR code holds a join code that changes every 24 hours, and each phone's
+session expires after 24 hours. To let guests join from the internet at
+`https://<your-ha>/golftournament/`, install the companion integration
+`backyard_golf_public` from the repository (see the README).
 
 ## Entities
 

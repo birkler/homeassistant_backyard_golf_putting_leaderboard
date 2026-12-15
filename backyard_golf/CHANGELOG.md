@@ -1,10 +1,32 @@
 # Changelog
 
-## 0.3.0
+## 0.3.3
+
+- Honor: a coin toss decides who putts first on the first hole. After that,
+  whoever won the last hole has the honor; a halved hole keeps it where it
+  was. The page shows who has the honor and lists them first, and the
+  announcement says it ("Ann has the honor."). Both lines can be changed or
+  turned off in the Host tab. `sensor.backyard_golf_current_player` has an
+  `honor` attribute.
+
+## 0.3.2
+
+- Public guest link: with the companion integration `backyard_golf_public`,
+  guests join at `https://<your-ha>/golftournament/`. The QR code uses Home
+  Assistant's external URL instead of a local IP address.
+- Join code in the QR code changes every 24 hours (or on demand from the
+  Host tab). Phone sessions expire after 24 hours; only joined phones can
+  enter putts or concede.
+- Without a Host PIN, hosting only works from the sidebar or the home
+  network.
+
+## 0.3.1
 
 - Golf terms: a start→target putt is a hole; the four cups are flags.
   Sensors: `current_hole` is now the hole (e.g. White → Yellow) and
   `current_flag` the target flag.
+
+## 0.3.0
 
 - Everything is match play: the stroke-play quick game and its leaderboard
   are gone. Standings and all-time stats count titles, finals, matches and

@@ -222,6 +222,7 @@ td.num, th.num { white-space: nowrap; }
   font-size: 1.6rem; font-weight: 800; margin: 6px 0; }
 .amp { color: var(--muted); font-size: 1.2rem; }
 .entered-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
+.honor { margin: 6px 0 2px; font-size: .95rem; color: var(--good); }
 .ent { font-size: .85rem; padding: 3px 10px; border-radius: 999px; background: var(--panel2); color: var(--muted); }
 .ent.yes { background: #14532d; color: var(--good); font-weight: 700; }
 .entries { display: grid; gap: 12px; }
