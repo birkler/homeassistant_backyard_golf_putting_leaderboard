@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f2a1b">
+<title>Backyard Golf</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⛳</text></svg>">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">⛳ Backyard Golf</div>
+  <div id="me" class="me"></div>
+</header>
+
+<main>
+  <section id="view-play" class="view"></section>
+  <section id="view-board" class="view" hidden></section>
+  <section id="view-stats" class="view" hidden></section>
+  <section id="view-host" class="view" hidden>
+    <div id="host-game"></div>
+    <div id="host-settings"></div>
+  </section>
+  <section id="view-tv" class="view tv" hidden></section>
+</main>
+
+<nav class="tabs">
+  <a href="#play" data-tab="play">🏌️<span>Play</span></a>
+  <a href="#board" data-tab="board">🏆<span>Leaderboard</span></a>
+  <a href="#stats" data-tab="stats">📊<span>Stats</span></a>
+  <a href="#host" data-tab="host">⚙️<span>Host</span></a>
+</nav>
+
+<div id="toast" class="toast" hidden></div>
+<div id="offline" class="offline" hidden>Reconnecting…</div>
+<script src="static/app.js"></script>
+</body>
+</html>

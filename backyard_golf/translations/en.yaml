@@ -1,0 +1,11 @@
+configuration:
+  admin_pin:
+    name: Host PIN
+    description: >-
+      PIN needed for the Host tab when the page is opened from a phone on the
+      guest port. Leave empty to let anyone host. The Home Assistant sidebar
+      panel never asks for it.
+  log_level:
+    name: Log level
+network:
+  8099/tcp: Guest web page. Phones on your Wi-Fi open http://<your-pi>:8099/
